@@ -16,6 +16,7 @@ import {
 } from '../../../lib/pagamentos'
 import { fechadosDaEmpresa } from '../../../lib/fechamentoStatus'
 import CampoMoeda from '../../../components/CampoMoeda'
+import type { DevedorGrupo } from '../../../services/gerarRelatorioDevedores'
 
 type FuncOpt = { id: string; nome: string; empresa_id: string; empresaNome: string }
 
@@ -52,6 +53,8 @@ export default function ValesPage() {
   const [busca, setBusca] = useState('')
   const [refComp, setRefComp] = useState(competenciaMesAnterior())
   const [aberto, setAberto] = useState<Set<string>>(new Set())
+  const [apenasDevendo, setApenasDevendo] = useState(false)
+  const [gerandoRel, setGerandoRel] = useState(false)
 
   const [msg, setMsg] = useState('')
   const [msgTipo, setMsgTipo] = useState<'ok' | 'erro'>('ok')
@@ -154,6 +157,33 @@ export default function ValesPage() {
   }, [vales, busca, refComp])
 
   const totalVales = useMemo(() => grupos.reduce((s, g) => s + g.vales.length, 0), [grupos])
+  const totalSaldo = useMemo(() => grupos.reduce((s, g) => s + g.saldoDevedor, 0), [grupos])
+  const devedores = useMemo(() => grupos.filter(g => g.saldoDevedor > 0.005), [grupos])
+  const gruposExibidos = apenasDevendo ? devedores : grupos
+
+  // Monta os dados do relatório (apenas vales com saldo em aberto) a partir dos grupos.
+  function montarDevedores(gs: Grupo[]): DevedorGrupo[] {
+    return gs.map(g => ({
+      nome: g.nome, empresaNome: g.empresaNome, descontoMes: g.descontoMes, saldoDevedor: g.saldoDevedor,
+      vales: g.vales.map(v => {
+        const st = statusParcelasVale(v, refComp)
+        const comps = competenciasParcelas(v.mes_inicio, Math.max(1, v.parcelas ?? 1))
+        const periodo = comps.length > 1 ? `${fmtMes(comps[0])} → ${fmtMes(comps[comps.length - 1])}` : fmtMes(v.mes_inicio)
+        return { data: v.data, descricao: v.descricao, parcelas: st.parcelas, descontadas: st.descontadas, valorDescontado: st.valorDescontado, valorRestante: st.valorRestante, periodo }
+      }).filter(x => x.valorRestante > 0.005),
+    })).filter(d => d.vales.length > 0)
+  }
+  async function gerarRelatorio(gs: Grupo[]) {
+    const dados = montarDevedores(gs.filter(g => g.saldoDevedor > 0.005))
+    if (!dados.length) { notify('Nenhum profissional com saldo devedor no filtro atual.', 'erro'); return }
+    setGerandoRel(true)
+    try {
+      const { gerarRelatorioDevedoresPDF } = await import('../../../services/gerarRelatorioDevedores')
+      const empresaLabel = filtroEmpresa ? (empresas.find(e => e.id === filtroEmpresa)?.razao_social || 'Empresa') : 'Todas as empresas'
+      await gerarRelatorioDevedoresPDF(dados, { competencia: refComp, empresaLabel })
+    } catch (e) { console.error(e); notify('Erro ao gerar o relatório.', 'erro') }
+    finally { setGerandoRel(false) }
+  }
 
   function toggle(id: string) {
     setAberto(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -278,12 +308,18 @@ export default function ValesPage() {
     <LayoutAdmin
       title="Vales / Descontos"
       actions={
-        <button className="btn-primary flex items-center gap-2" onClick={abrirForm}>
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-          </svg>
-          Novo Vale / Desconto
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="btn-secondary flex items-center gap-2" onClick={() => gerarRelatorio(grupos)} disabled={gerandoRel || devedores.length === 0} title="Relatório em PDF do saldo devedor por profissional (filtro atual)">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+            {gerandoRel ? 'Gerando…' : 'Relatório devedores (PDF)'}
+          </button>
+          <button className="btn-primary flex items-center gap-2" onClick={abrirForm}>
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+            </svg>
+            Novo Vale / Desconto
+          </button>
+        </div>
       }
     >
       <div className="space-y-6">
@@ -318,13 +354,19 @@ export default function ValesPage() {
 
         {/* Lista agrupada por profissional */}
         <div className="card">
-          <div className="mb-4 text-sm font-semibold text-gray-600">
-            {loading ? 'Carregando...' : `${grupos.length} profissional(is) · ${totalVales} vale(s) · desconto em ${fmtMes(refComp)}`}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-sm font-semibold text-gray-600">
+              {loading ? 'Carregando...' : <>{grupos.length} profissional(is) · {totalVales} vale(s) · <span className="text-amber-700">{devedores.length} devendo</span> · saldo total <span className="text-amber-700">{formatarMoeda(totalSaldo)}</span> <span className="font-normal text-gray-400">(desconto base {fmtMes(refComp)})</span></>}
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-gray-600">
+              <input type="checkbox" checked={apenasDevendo} onChange={e => setApenasDevendo(e.target.checked)} className="rounded border-gray-300" />
+              Só quem está devendo
+            </label>
           </div>
           {loading ? (
             <div className="text-center py-12 text-gray-400 text-sm">Carregando...</div>
-          ) : grupos.length === 0 ? (
-            <div className="text-center py-12 text-gray-400 text-sm">Nenhum vale/desconto lançado.</div>
+          ) : gruposExibidos.length === 0 ? (
+            <div className="text-center py-12 text-gray-400 text-sm">{apenasDevendo ? 'Nenhum profissional com saldo devedor.' : 'Nenhum vale/desconto lançado.'}</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse">
@@ -339,7 +381,7 @@ export default function ValesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {grupos.map((g) => {
+                  {gruposExibidos.map((g) => {
                     const isOpen = aberto.has(g.funcionario_id)
                     return (
                       <Fragment key={g.funcionario_id}>
@@ -363,9 +405,12 @@ export default function ValesPage() {
                             {g.saldoDevedor > 0 ? formatarMoeda(g.saldoDevedor) : <span className="badge-green">Quitado</span>}
                           </td>
                           <td className="table-cell text-right">
-                            <button onClick={() => toggle(g.funcionario_id)} className="text-blue-600 hover:text-blue-800 text-xs font-medium">
-                              {isOpen ? 'Fechar' : 'Ver vales'}
-                            </button>
+                            <div className="flex items-center justify-end gap-3">
+                              {g.saldoDevedor > 0.005 && <button onClick={() => gerarRelatorio([g])} disabled={gerandoRel} className="text-amber-700 hover:text-amber-900 text-xs font-medium disabled:opacity-50" title="Relatório em PDF do que este profissional está devendo">PDF</button>}
+                              <button onClick={() => toggle(g.funcionario_id)} className="text-blue-600 hover:text-blue-800 text-xs font-medium">
+                                {isOpen ? 'Fechar' : 'Ver vales'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                         {isOpen && (
@@ -381,6 +426,8 @@ export default function ValesPage() {
                                       <th className="text-right py-2 px-3 font-semibold">Valor Total</th>
                                       <th className="text-center py-2 px-3 font-semibold">Parcelas</th>
                                       <th className="text-right py-2 px-3 font-semibold">Parcela</th>
+                                      <th className="text-right py-2 px-3 font-semibold">Descontado</th>
+                                      <th className="text-right py-2 px-3 font-semibold">Saldo</th>
                                       <th className="text-left py-2 px-3 font-semibold">Período</th>
                                       <th className="text-right py-2 px-3 font-semibold">Ações</th>
                                     </tr>
@@ -393,6 +440,7 @@ export default function ValesPage() {
                                         ? `${fmtMes(comps[0])} → ${fmtMes(comps[comps.length - 1])}`
                                         : fmtMes(v.mes_inicio)
                                       const ativa = descontoDoVale(v, refComp)
+                                      const st = statusParcelasVale(v, refComp)
                                       return (
                                         <tr key={v.id} className="border-t border-gray-100">
                                           <td className="py-2 px-3 text-gray-500">{fmtData(v.data)}</td>
@@ -404,6 +452,8 @@ export default function ValesPage() {
                                           <td className="py-2 px-3 text-right">{formatarMoeda(v.valor_total)}</td>
                                           <td className="py-2 px-3 text-center">{parcelas > 1 ? `${parcelas}x` : 'À vista'}</td>
                                           <td className="py-2 px-3 text-right">{formatarMoeda(v.valor_total / parcelas)}</td>
+                                          <td className="py-2 px-3 text-right text-gray-500">{st.descontadas}/{st.parcelas} · {formatarMoeda(st.valorDescontado)}</td>
+                                          <td className={`py-2 px-3 text-right font-semibold ${st.valorRestante > 0.005 ? 'text-amber-700' : 'text-emerald-600'}`}>{st.valorRestante > 0.005 ? formatarMoeda(st.valorRestante) : (v.quitado_em ? 'Quitado' : '✓')}</td>
                                           <td className="py-2 px-3 text-gray-600">{periodo}</td>
                                           <td className="py-2 px-3 text-right">
                                             <div className="flex gap-2 justify-end items-center">
