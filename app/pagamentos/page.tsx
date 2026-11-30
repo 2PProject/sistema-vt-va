@@ -5,7 +5,7 @@ import LayoutAdmin from '../../components/LayoutAdmin'
 import { supabase, Empresa } from '../../lib/supabase'
 import { formatarMoeda, MESES } from '../../utils/calculoVT'
 import {
-  competenciaMesAnterior,
+  competenciaAtual,
   consolidarPagamentos,
   importarPlanilhaSalarios,
   importarFolhaPdf,
@@ -24,7 +24,7 @@ function fmtMes(mes: string) {
 }
 
 export default function PagamentosPage() {
-  const [mesRef, setMesRef] = useState(competenciaMesAnterior())
+  const [mesRef, setMesRef] = useState(competenciaAtual())
   const [empresaFiltro, setEmpresaFiltro] = useState('')
   const [empresas, setEmpresas] = useState<Empresa[]>([])
   const [linhas, setLinhas] = useState<LinhaPagamento[]>([])

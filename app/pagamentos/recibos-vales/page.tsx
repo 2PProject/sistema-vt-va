@@ -5,7 +5,7 @@ import LayoutAdmin from '../../../components/LayoutAdmin'
 import { supabase, Empresa } from '../../../lib/supabase'
 import { formatarMoeda, MESES } from '../../../utils/calculoVT'
 import {
-  competenciaMesAnterior,
+  competenciaAtual,
   listarVales,
   statusParcelasVale,
   descontoDoVale,
@@ -40,7 +40,7 @@ export default function RecibosValesPage() {
   const [gerando, setGerando] = useState<string | null>(null)
 
   const [empresaFiltro, setEmpresaFiltro] = useState('')
-  const [refComp, setRefComp] = useState(competenciaMesAnterior())
+  const [refComp, setRefComp] = useState(competenciaAtual())
   const [soComDesconto, setSoComDesconto] = useState(true)
   const [busca, setBusca] = useState('')
   const [aberto, setAberto] = useState<Set<string>>(new Set())

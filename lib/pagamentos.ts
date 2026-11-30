@@ -74,6 +74,12 @@ export function competenciaMesAnterior(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
+/** Competência do MÊS CORRENTE. Retorna 'YYYY-MM'. */
+export function competenciaAtual(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
 /** Diferença em meses entre duas competências 'YYYY-MM' (b - a). */
 function diffMeses(a: string, b: string): number {
   const [ay, am] = a.split('-').map(Number)

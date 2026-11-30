@@ -5,7 +5,7 @@ import LayoutAdmin from '../../../components/LayoutAdmin'
 import { supabase, Empresa } from '../../../lib/supabase'
 import { formatarMoeda, MESES } from '../../../utils/calculoVT'
 import {
-  competenciaMesAnterior,
+  competenciaAtual,
   listarVales,
   criarVale,
   atualizarVale,
@@ -51,7 +51,7 @@ export default function ValesPage() {
 
   const [filtroEmpresa, setFiltroEmpresa] = useState('')
   const [busca, setBusca] = useState('')
-  const [refComp, setRefComp] = useState(competenciaMesAnterior())
+  const [refComp, setRefComp] = useState(competenciaAtual())
   const [aberto, setAberto] = useState<Set<string>>(new Set())
   const [apenasDevendo, setApenasDevendo] = useState(false)
   const [gerandoRel, setGerandoRel] = useState(false)
@@ -68,7 +68,7 @@ export default function ValesPage() {
   const [fDescricao, setFDescricao] = useState('')
   const [fValor, setFValor] = useState(0)
   const [fParcelas, setFParcelas] = useState(1)
-  const [fMesInicio, setFMesInicio] = useState(competenciaMesAnterior())
+  const [fMesInicio, setFMesInicio] = useState(competenciaAtual())
   const [fErro, setFErro] = useState('')
   const [salvando, setSalvando] = useState(false)
 
@@ -192,7 +192,7 @@ export default function ValesPage() {
   function abrirForm() {
     setEditId(null)
     setFEmpresa(filtroEmpresa); setFFunc(''); setFData(hoje()); setFDescricao(''); setFValor(0); setFParcelas(1)
-    setFMesInicio(competenciaMesAnterior()); setFErro(''); setShowForm(true)
+    setFMesInicio(competenciaAtual()); setFErro(''); setShowForm(true)
   }
 
   function editarVale(v: PagamentoVale) {

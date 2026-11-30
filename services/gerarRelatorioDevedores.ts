@@ -75,18 +75,21 @@ export async function gerarRelatorioDevedoresPDF(grupos: DevedorGrupo[], ctx: Ct
 
   cabecalho()
   for (const g of grupos) {
-    quebra(20)
-    // Cabeçalho do profissional
-    doc.setFillColor(248, 244, 238); doc.rect(M, y - 3.5, W - 2 * M, 8, 'F')
+    const temEmp = !!g.empresaNome
+    const hdrH = temEmp ? 11 : 7.5
+    quebra(hdrH + 10)
+    // Cabeçalho do profissional — nome e empresa em LINHAS separadas (sem sobrepor)
+    doc.setFillColor(248, 244, 238); doc.rect(M, y - 3.5, W - 2 * M, hdrH, 'F')
+    const nome = g.nome.length > 44 ? g.nome.slice(0, 43) + '…' : g.nome
     doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...TXT)
-    doc.text(g.nome, X_DATA, y + 1.5)
+    doc.text(nome, X_DATA, y + 1.5)
     doc.setFont('helvetica', 'bold'); doc.setTextColor(...AMBAR); doc.setFontSize(10)
     doc.text(`Deve ${formatarMoeda(g.saldoDevedor)}`, X_SALDO, y + 1.5, { align: 'right' })
-    if (g.empresaNome) {
+    if (temEmp) {
       doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(...SUAVE)
-      doc.text(g.empresaNome, X_DESC, y + 1.5)
+      doc.text(g.empresaNome, X_DATA, y + 6)
     }
-    doc.setTextColor(...TXT); y += 8
+    doc.setTextColor(...TXT); y += hdrH + 1.5
     linhaColunas()
     // Vales em aberto
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5)

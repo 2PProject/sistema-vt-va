@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import LayoutAdmin from '../../../components/LayoutAdmin'
 import { supabase, Empresa } from '../../../lib/supabase'
 import { formatarMoeda, MESES } from '../../../utils/calculoVT'
-import { competenciaMesAnterior, atualizarPagamentoLiquido, importarFolhaPdf, processarImportacaoSalarios, LinhaImportSalario } from '../../../lib/pagamentos'
+import { competenciaAtual, atualizarPagamentoLiquido, importarFolhaPdf, processarImportacaoSalarios, LinhaImportSalario } from '../../../lib/pagamentos'
 import { consolidarFechamento, montarCSVFechamento, montarReciboVTVAAvulso, LinhaFechamento } from '../../../lib/fechamento'
 import { listarFechamentos, definirFechamento } from '../../../lib/fechamentoStatus'
 import CampoMoeda from '../../../components/CampoMoeda'
@@ -23,7 +23,7 @@ function proxCompetencia(mesRef: string): { mes: number; ano: number; label: str
 type FuncAvulso = { id: string; nome: string; empresa_id: string; empresaNome: string }
 
 export default function FechamentoPage() {
-  const [mesRef, setMesRef] = useState(competenciaMesAnterior())
+  const [mesRef, setMesRef] = useState(competenciaAtual())
   const [empresaFiltro, setEmpresaFiltro] = useState('')
   const [empresas, setEmpresas] = useState<Empresa[]>([])
   const [linhas, setLinhas] = useState<LinhaFechamento[]>([])
