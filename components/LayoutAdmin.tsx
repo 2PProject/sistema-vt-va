@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Sidebar from './Sidebar'
+import Assistente from './ia/Assistente'
 import { supabase } from '../lib/supabase'
 
 interface LayoutAdminProps {
@@ -49,6 +50,7 @@ export default function LayoutAdmin({ children, title, actions }: LayoutAdminPro
         </header>
         <div className="flex-1 overflow-auto p-3 sm:p-4 md:p-5">{children}</div>
       </main>
+      <Assistente />
     </div>
   )
 }
