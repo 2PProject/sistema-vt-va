@@ -83,6 +83,7 @@ const sections: { title: string; items: Item[] }[] = [
       { href: '/pagamentos', label: 'Salários (importar)', icon: ICON.pagamento },
       { href: '/pagamentos/decimo-va', label: '13º (VA)', icon: ICON.recibo },
       { href: '/pagamentos/vales', label: 'Vales / Descontos', icon: ICON.vale },
+      { href: '/pagamentos/vales/relatorios', label: 'Vales — Relatórios', icon: ICON.recibo },
       { href: '/pagamentos/recibos-vales', label: 'Recibos de Vales', icon: ICON.recibo },
     ],
   },
