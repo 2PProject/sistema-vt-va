@@ -29,13 +29,13 @@ function paraISO(v: unknown): string | null {
 export async function baixarModeloPonto(): Promise<void> {
   const XLSX = await import('xlsx')
   const linhas: (string)[][] = [
-    ['Nome da equipe', 'Nome', 'Data'],
-    ['Equipe A', 'Maria da Silva', '20/11/2026'],
-    ['Equipe A', 'Maria da Silva', '30/11/2026'],
-    ['Equipe B', 'João Pereira', '20/11/2026'],
+    ['Nome', 'Data'],
+    ['Maria da Silva', '20/11/2026'],
+    ['Maria da Silva', '30/11/2026'],
+    ['João Pereira', '20/11/2026'],
   ]
   const ws = XLSX.utils.aoa_to_sheet(linhas)
-  ws['!cols'] = [{ wch: 18 }, { wch: 30 }, { wch: 14 }]
+  ws['!cols'] = [{ wch: 30 }, { wch: 14 }]
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Ponto')
   const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
   const url = URL.createObjectURL(new Blob([buf], { type: 'application/octet-stream' }))
