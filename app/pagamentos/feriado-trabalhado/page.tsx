@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import LayoutAdmin from '../../../components/LayoutAdmin'
 import { MESES } from '../../../utils/calculoVT'
-import { lerPlanilhaPonto, montarPrevia, lancarFeriadoTrabalhado, type Previa } from '../../../lib/feriadoTrabalhado'
+import { lerPlanilhaPonto, montarPrevia, lancarFeriadoTrabalhado, baixarModeloPonto, type Previa } from '../../../lib/feriadoTrabalhado'
 
 function fmtData(iso: string) { const [a, m, d] = iso.split('-'); return d ? `${d}/${m}` : iso }
 
@@ -58,6 +58,7 @@ export default function FeriadoTrabalhadoPage() {
               <input type="month" className="input-field" value={`${ano}-${String(mes).padStart(2, '0')}`}
                 onChange={e => { const [a, m] = e.target.value.split('-').map(Number); if (a && m) { setAno(a); setMes(m); setPrevia(null) } }} />
             </div>
+            <button className="btn-secondary text-sm" disabled={busy} onClick={() => baixarModeloPonto()}>Baixar modelo</button>
             <label className={`cursor-pointer rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 ${busy ? 'opacity-50' : ''}`}>
               {busy ? 'Processando…' : 'Importar planilha de ponto'}
               <input type="file" accept=".xlsx,.xls" className="hidden" disabled={busy} onChange={handleArquivo} />

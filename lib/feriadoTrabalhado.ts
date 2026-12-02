@@ -25,6 +25,23 @@ function paraISO(v: unknown): string | null {
   return null
 }
 
+/** Baixa uma planilha-modelo (colunas Nome e Data) para a importação. */
+export async function baixarModeloPonto(): Promise<void> {
+  const XLSX = await import('xlsx')
+  const linhas: (string)[][] = [
+    ['Nome da equipe', 'Nome', 'Data'],
+    ['Equipe A', 'Maria da Silva', '20/11/2026'],
+    ['Equipe A', 'Maria da Silva', '30/11/2026'],
+    ['Equipe B', 'João Pereira', '20/11/2026'],
+  ]
+  const ws = XLSX.utils.aoa_to_sheet(linhas)
+  ws['!cols'] = [{ wch: 18 }, { wch: 30 }, { wch: 14 }]
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Ponto')
+  const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
+  const url = URL.createObjectURL(new Blob([buf], { type: 'application/octet-stream' }))
+  const a = document.createElement('a'); a.href = url; a.download = 'modelo_feriado_trabalhado.xlsx'; a.click(); URL.revokeObjectURL(url)
+}
+
 /** Lê a planilha de ponto: agrupa datas DISTINTAS trabalhadas por nome. */
 export async function lerPlanilhaPonto(file: File): Promise<{ linhas: LinhaPonto[]; erros: string[] }> {
   const XLSX = await import('xlsx')
