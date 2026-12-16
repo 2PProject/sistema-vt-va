@@ -17,6 +17,11 @@ export default function FuncionariosPage() {
   const [busca, setBusca] = useState('')
   const [filtroEmpresa, setFiltroEmpresa] = useState<string>('')
   const [filtroStatus, setFiltroStatus] = useState<'todos' | 'ativo' | 'inativo'>('ativo')
+  const [filtroCargo, setFiltroCargo] = useState('')
+  const [admDe, setAdmDe] = useState('')
+  const [admAte, setAdmAte] = useState('')
+  const [soAviso, setSoAviso] = useState(false)
+  const [ordem, setOrdem] = useState<'nome' | 'admissao_desc' | 'admissao_asc'>('nome')
 
   useEffect(() => {
     Promise.all([carregar(), carregarEmpresas(), carregarCargos()])
@@ -115,6 +120,9 @@ export default function FuncionariosPage() {
     setEmpresaIdEditando('')
   }
 
+  // Lista de funções presentes (para o filtro por cargo/função).
+  const funcoes = Array.from(new Set(funcionarios.map((f) => f.funcao).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pt-BR'))
+
   // Filtragem: empresa vem via unidades.empresa_id
   const funcionariosFiltrados = funcionarios.filter((f) => {
     const matchBusca =
@@ -126,8 +134,14 @@ export default function FuncionariosPage() {
       : true
     const matchStatus =
       filtroStatus === 'todos' ? true : filtroStatus === 'ativo' ? f.ativo : !f.ativo
-    return matchBusca && matchEmpresa && matchStatus
-  })
+    const matchCargo = filtroCargo ? f.funcao === filtroCargo : true
+    const adm = f.data_admissao || ''
+    const matchAdm = (!admDe || (!!adm && adm >= admDe)) && (!admAte || (!!adm && adm <= admAte))
+    const matchAviso = soAviso ? !!f.em_aviso_previo : true
+    return matchBusca && matchEmpresa && matchStatus && matchCargo && matchAdm && matchAviso
+  }).sort((a, b) => ordem === 'nome'
+    ? a.nome.localeCompare(b.nome, 'pt-BR')
+    : String(b.data_admissao || '').localeCompare(String(a.data_admissao || '')) * (ordem === 'admissao_asc' ? -1 : 1))
 
   return (
     <LayoutAdmin
@@ -197,6 +211,38 @@ export default function FuncionariosPage() {
               <option value="inativo">Inativos</option>
               <option value="todos">Todos</option>
             </select>
+          </div>
+          <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-gray-100 pt-3">
+            <div>
+              <label className="label-field">Função</label>
+              <select className="input-field sm:w-48" value={filtroCargo} onChange={(e) => setFiltroCargo(e.target.value)}>
+                <option value="">Todas as funções</option>
+                {funcoes.map((fn) => <option key={fn} value={fn}>{fn}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="label-field">Admissão de</label>
+              <input type="date" className="input-field sm:w-40" value={admDe} onChange={(e) => setAdmDe(e.target.value)} />
+            </div>
+            <div>
+              <label className="label-field">até</label>
+              <input type="date" className="input-field sm:w-40" value={admAte} onChange={(e) => setAdmAte(e.target.value)} />
+            </div>
+            <div>
+              <label className="label-field">Ordenar</label>
+              <select className="input-field sm:w-44" value={ordem} onChange={(e) => setOrdem(e.target.value as typeof ordem)}>
+                <option value="nome">Nome (A–Z)</option>
+                <option value="admissao_desc">Admissão (mais recente)</option>
+                <option value="admissao_asc">Admissão (mais antiga)</option>
+              </select>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 pb-2 text-sm font-medium text-gray-600">
+              <input type="checkbox" className="rounded border-gray-300" checked={soAviso} onChange={(e) => setSoAviso(e.target.checked)} />
+              Só em aviso prévio
+            </label>
+            {(filtroCargo || admDe || admAte || soAviso || ordem !== 'nome' || busca || filtroEmpresa || filtroStatus !== 'ativo') && (
+              <button className="pb-2 text-xs font-medium text-blue-600 hover:underline" onClick={() => { setFiltroCargo(''); setAdmDe(''); setAdmAte(''); setSoAviso(false); setOrdem('nome'); setBusca(''); setFiltroEmpresa(''); setFiltroStatus('ativo') }}>Limpar filtros</button>
+            )}
           </div>
         </div>
 
