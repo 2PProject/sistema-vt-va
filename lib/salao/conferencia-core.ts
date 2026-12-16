@@ -765,7 +765,10 @@ export async function vincular(admin: SupabaseClient, comissaoId: string, notaId
   if (!comissao) return { ok: false, erro: 'Profissional importado não encontrado.' }
   if (comissao.mes_ref < SALAO_COMPETENCIA_INICIAL) return { ok: false, erro: 'Competências anteriores a janeiro/2026 ficam somente no histórico.' }
   if (n.excluida || n.classificacao !== 'profissional' || n.analise_manual) return { ok: false, erro: 'A nota não está disponível para conferência.' }
-  if (n.empresa_id !== comissao.empresa_id) return { ok: false, erro: 'Nota e profissional pertencem a unidades diferentes.' }
+  // Cross-unidade é permitido no vínculo MANUAL (confirmado pelo gestor), igual
+  // ao casamento automático: a nota é baixada pela unidade do certificado e a
+  // planilha vem pela aba/apelido. Só registramos o desvio na observação.
+  const outraUnidade = n.empresa_id !== comissao.empresa_id
   // Vínculo MANUAL/confirmado: permite documento divergente (ex.: profissional
   // trocou de CNPJ, ou a planilha traz CPF e a nota é CNPJ). Apenas registra.
   const docDivergente = dig(n.documento) !== dig(comissao.documento)
@@ -786,7 +789,7 @@ export async function vincular(admin: SupabaseClient, comissaoId: string, notaId
   if (erroRel) return { ok: false, erro: `Aplique a migração supabase_salao_v8_multiplas_notas.sql: ${erroRel.message}` }
   const { error } = await admin.from('salon_comissoes').update({
     nota_id: n.id, status: 'conferida', nf_numero: n.numero, nf_data: n.data_emissao, nf_valor: n.valor, nf_origem: 'manual',
-    confirmado_em: new Date().toISOString(), observacao: [docDivergente ? `Documento da nota (${dig(n.documento) || '—'}) difere do cadastro (${dig(comissao.documento) || '—'}) — vínculo manual.` : null, notaDivergencia, comissao.observacao].filter(Boolean).join(' ') || null,
+    confirmado_em: new Date().toISOString(), observacao: [outraUnidade ? 'Nota de outra unidade — vínculo manual confirmado pelo gestor.' : null, docDivergente ? `Documento da nota (${dig(n.documento) || '—'}) difere do cadastro (${dig(comissao.documento) || '—'}) — vínculo manual.` : null, notaDivergencia, comissao.observacao].filter(Boolean).join(' ') || null,
   }).eq('id', comissaoId)
   if (error) {
     await admin.from('salon_comissao_notas').delete().eq('comissao_id', comissaoId).eq('nota_id', notaId)
@@ -815,7 +818,7 @@ export async function vincularMultiplas(admin: SupabaseClient, comissaoId: strin
   if (erroNotas) return { ok: false, erro: erroNotas.message }
   if (!notas || notas.length !== ids.length) return { ok: false, erro: 'Uma ou mais notas não foram encontradas.' }
   if (notas.some(n => n.excluida || n.classificacao !== 'profissional' || n.analise_manual)) return { ok: false, erro: 'Uma das notas não está disponível para conferência.' }
-  if (notas.some(n => n.empresa_id !== comissao.empresa_id)) return { ok: false, erro: 'Todas as notas devem pertencer à mesma unidade do profissional.' }
+  const outraUnidadeMulti = notas.some(n => n.empresa_id !== comissao.empresa_id)   // cross-unidade permitido no vínculo manual confirmado
   // Vínculo MANUAL/confirmado: permite documento divergente; apenas registra.
   const docDivergenteMulti = notas.some(n => dig(n.documento) !== dig(comissao.documento))
   const total = Math.round(notas.reduce((s, n) => s + Number(n.valor || 0), 0) * 100) / 100
@@ -838,7 +841,7 @@ export async function vincularMultiplas(admin: SupabaseClient, comissaoId: strin
     admin.from('salon_comissoes').update({
       nota_id: primeira.id, status: 'conferida', nf_numero: numeros, nf_data: primeira.data_emissao,
       nf_valor: total, nf_origem: 'manual_multiplo', confirmado_em: agora,
-      observacao: `${ids.length} notas vinculadas: ${numeros}. Soma R$ ${total.toFixed(2)}.${docDivergenteMulti ? ' Documento divergente — vínculo manual.' : ''}`,
+      observacao: `${ids.length} notas vinculadas: ${numeros}. Soma R$ ${total.toFixed(2)}.${docDivergenteMulti ? ' Documento divergente — vínculo manual.' : ''}${outraUnidadeMulti ? ' Nota(s) de outra unidade — confirmado pelo gestor.' : ''}`,
     }).eq('id', comissaoId),
     admin.from('salon_notas').update({ conferida: true, conferida_em: agora, conferida_por: usuario ?? null, competencia_conf: comissao.mes_ref }).in('id', ids),
   ])

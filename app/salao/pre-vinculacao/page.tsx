@@ -37,9 +37,12 @@ function montar(linhas:LinhaConsulta[]):Sugestao[]{
  const candidatas:Sugestao[]=[]
  for(const p of pros){
   const alvo=Number(p.valor_comissao||0),d=doc(p),nome=norm(p.nome),docValido=d.length===11||d.length===14
+  const raiz=(x:string|null)=>{const dd=String(x||'').replace(/\D/g,'');return dd.length===14?dd.slice(0,8):''},pRaiz=raiz(p.documento)
   if(!(alvo>0)||(!docValido&&!nome))continue
-  // Mesma PESSOA na mesma unidade: mesmo documento OU >=2 tokens de nome em comum.
-  const cands=notas.filter(n=>n.empresa_id===p.empresa_id&&((docValido&&doc(n)===d)||(nome&&(comuns(nome,norm(n.nome))>=2||foUlt(nome,norm(n.nome))))))
+  // Mesma PESSOA na mesma unidade: documento igual OU mesma RAIZ de CNPJ (nova
+  // filial/MEI) OU nome (>=2 tokens parecidos ou primeiro+último batendo).
+  const ident=(n:LinhaConsulta)=>(docValido&&doc(n)===d)||(!!pRaiz&&raiz(n.documento)===pRaiz)||(!!nome&&(comuns(nome,norm(n.nome))>=2||foUlt(nome,norm(n.nome))))
+  const cands=notas.filter(n=>n.empresa_id===p.empresa_id&&ident(n))
   if(!cands.length)continue
   // Prioriza: mesma competência, depois mesmo documento, depois mês mais próximo, depois emissão recente.
   const ordena=(arr:LinhaConsulta[])=>arr.slice().sort((a,b)=>(a.mes_ref===p.mes_ref?0:1)-(b.mes_ref===p.mes_ref?0:1)||((docValido&&doc(a)===d)?0:1)-((docValido&&doc(b)===d)?0:1)||mesesDiff(a.mes_ref,p.mes_ref)-mesesDiff(b.mes_ref,p.mes_ref)||String(b.nf_data||'').localeCompare(String(a.nf_data||'')))
@@ -51,18 +54,22 @@ function montar(linhas:LinhaConsulta[]):Sugestao[]{
   // Âncora relaxada (a pedido): 1 PARTE do nome + VALOR EXATO, competência apertada
   // (mesma ou ±1 mês) e candidata ÚNICA — nunca só por valor, nunca ambígua.
   if(!combo?.length&&nome){const fracas=ordena(notas.filter(n=>n.empresa_id===p.empresa_id&&!(docValido&&doc(n)===d)&&comuns(nome,norm(n.nome))===1&&Math.abs(Number(n.nf_valor||0)-alvo)<0.01&&mesesDiff(n.mes_ref,p.mes_ref)<=1));if(fracas.length===1){combo=[fracas[0]];tipo='exata'}}
+  // Candidata em OUTRA UNIDADE (cross-unidade): a nota é baixada pela unidade do
+  // certificado e a planilha vem por apelido/aba. Prudente: valor EXATO + identidade
+  // (doc/raiz/nome) + candidata ÚNICA + ±1 mês. Sempre confirmado pelo gestor.
+  let outraUnidade=false
+  if(!combo?.length){const cross=ordena(notas.filter(n=>n.empresa_id!==p.empresa_id&&ident(n)&&Math.abs(Number(n.nf_valor||0)-alvo)<0.01&&mesesDiff(n.mes_ref,p.mes_ref)<=1));if(cross.length===1){combo=[cross[0]];tipo='exata';outraUnidade=true}}
   if(!combo?.length)continue
-  const mesmoDoc=combo.every(n=>docValido&&doc(n)===d),mesmoNome=combo.every(n=>norm(n.nome)===nome),mesmaComp=combo.every(n=>n.mes_ref===p.mes_ref),dm=Math.min(...combo.map(n=>mesesDiff(n.mes_ref,p.mes_ref)),99),comunsMin=nome?Math.min(...combo.map(n=>comuns(nome,norm(n.nome)))):0,foUltMin=nome?combo.every(n=>foUlt(nome,norm(n.nome))):false
-  // Amarração mínima + análise por cenário na competência:
-  //  • CNPJ igual: âncora forte → aceita qualquer período (só marca o desvio).
-  //  • nome idêntico OU primeiro+último nome batem: aceita até 3 meses.
-  //  • nome parecido (>=2 tokens): só até ±1 mês (mais discrepante = descarta).
-  const parcial=!mesmoDoc&&!mesmoNome
-  if(!mesmoDoc){const forte=mesmoNome||foUltMin;if((forte&&dm>3)||(!forte&&dm>1))continue}
-  const motivos=[mesmoDoc?'CNPJ/CPF idêntico':mesmoNome?'nome idêntico':foUltMin?'primeiro e último nome batem (CNPJ diferente)':comunsMin>=2?'nome parecido (documento diferente)':'1 parte do nome + valor exato',tipo==='soma'?`${combo.length} notas somam ${formatarMoeda(alvo)}`:tipo==='aprox'?'valor aproximado (centavos)':`valor exato ${formatarMoeda(alvo)}`,mesmaComp?'mesma competência':dm<=1?'competência ±1 mês':'competência diferente',(!mesmoDoc||!mesmaComp)?'confira antes de confirmar':''].filter(Boolean)
-  let confianca=(mesmoDoc?85:mesmoNome?75:foUltMin?72:comunsMin>=2?62:55)+(mesmaComp?10:dm<=1?0:dm<=2?-10:-20)-(tipo==='aprox'?8:0)-(tipo==='soma'?4:0)
+  const mesmoDoc=combo.every(n=>docValido&&doc(n)===d),mesmaRaiz=!combo.every(n=>docValido&&doc(n)===d)&&!!pRaiz&&combo.every(n=>raiz(n.documento)===pRaiz),mesmoNome=combo.every(n=>norm(n.nome)===nome),mesmaComp=combo.every(n=>n.mes_ref===p.mes_ref),dm=Math.min(...combo.map(n=>mesesDiff(n.mes_ref,p.mes_ref)),99),comunsMin=nome?Math.min(...combo.map(n=>comuns(nome,norm(n.nome)))):0,foUltMin=nome?combo.every(n=>foUlt(nome,norm(n.nome))):false
+  // Amarração mínima + cenário na competência:
+  //  • CNPJ igual / mesma raiz: âncora forte → até 3 meses.
+  //  • nome idêntico OU primeiro+último nome batem: até 3 meses.
+  //  • nome parecido (>=2 tokens): só até ±1 mês.
+  if(!mesmoDoc){const forte=mesmoNome||foUltMin||mesmaRaiz;if((forte&&dm>3)||(!forte&&dm>1))continue}
+  const motivos=[mesmoDoc?'CNPJ/CPF idêntico':mesmaRaiz?'mesma raiz de CNPJ (nova filial/MEI)':mesmoNome?'nome idêntico':foUltMin?'primeiro e último nome batem (CNPJ diferente)':comunsMin>=2?'nome parecido (documento diferente)':'1 parte do nome + valor exato',tipo==='soma'?`${combo.length} notas somam ${formatarMoeda(alvo)}`:tipo==='aprox'?'valor aproximado (centavos)':`valor exato ${formatarMoeda(alvo)}`,mesmaComp?'mesma competência':dm<=1?'competência ±1 mês':'competência diferente',outraUnidade?'⚠ OUTRA UNIDADE':'',(!mesmoDoc||!mesmaComp||outraUnidade)?'confira antes de confirmar':''].filter(Boolean)
+  let confianca=(mesmoDoc?85:mesmaRaiz?80:mesmoNome?75:foUltMin?72:comunsMin>=2?62:55)+(mesmaComp?10:dm<=1?0:dm<=2?-10:-20)-(tipo==='aprox'?8:0)-(tipo==='soma'?4:0)-(outraUnidade?15:0)
   confianca=Math.max(40,Math.min(100,confianca))
-  candidatas.push({id:`${p.id}|${combo.map(n=>n.id).sort().join('+')}`,profissional:p,notas:combo,selecionada:confianca>=85&&mesmaComp,confianca,motivos})
+  candidatas.push({id:`${p.id}|${combo.map(n=>n.id).sort().join('+')}`,profissional:p,notas:combo,selecionada:mesmoDoc&&mesmaComp&&tipo==='exata'&&!outraUnidade,confianca,motivos})
  }
  // Resolução GULOSA por confiança: cada nota fica com a melhor sugestão; 1 por profissional.
  const usadas=new Set<string>(),prosUsados=new Set<string>(),final:Sugestao[]=[]
