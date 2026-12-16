@@ -62,7 +62,9 @@ function parseNota(xml: string): { nota?: NotaXml; tomador?: string; tomadores?:
   const valorTexto = tag(bloco(inf, 'valores'), 'vLiq')
     || tag(bloco(inf, 'ValoresNfse'), 'ValorLiquidoNfse')
     || tag(bloco(inf, 'Valores'), 'ValorServicos') || '0'
-  const valor = Number(valorTexto.replace(',', '.'))
+  // "1.234,56"->1234.56; "1234.56" fica; "1234,56"->1234.56 (robusto a milhar).
+  const vt = String(valorTexto).trim().replace(/\s/g, '')
+  const valor = Number(/,\d{1,2}$/.test(vt) ? vt.replace(/\./g, '').replace(',', '.') : vt.replace(/,/g, ''))
   const emitente_nome = texto(nacional
     ? (tag(emitente, 'xNome') || tag(emitente, 'xFant'))
     : (tag(prestadorDados, 'RazaoSocial') || tag(prestadorDados, 'NomeFantasia')))

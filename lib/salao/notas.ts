@@ -90,10 +90,17 @@ export async function listarNotas(f: FiltroNotas): Promise<NotaRecebida[]> {
     const anyConf = g.some(x => x.conferida)
     const anyExcl = g.some(x => x.excluida)
     const anyAnal = g.some(x => !!x.analise_manual)
+    const anyCancel = g.some(x => !!x.cancelada)
     const efClass: NotaRecebida['classificacao'] = g.some(x => x.classificacao === 'outro_servico') ? 'outro_servico' : 'profissional'
-    // Representante acionável: prefere uma linha ATIVA (não tratada) da nota.
-    const rep = g.find(x => !x.excluida && x.classificacao !== 'outro_servico' && !x.conferida && !x.analise_manual) ?? g.find(x => !x.excluida) ?? g[0]
-    return { ...rep, conferida: anyConf, excluida: anyExcl, analise_manual: anyAnal, classificacao: efClass }
+    // Representante = a linha que REFLETE o estado dominante, para as ações
+    // (conferir/desfazer/cancelar) atingirem a linha CERTA da nota duplicada.
+    const rep = (anyConf ? g.find(x => x.conferida) : undefined)
+      ?? (anyCancel ? g.find(x => x.cancelada) : undefined)
+      ?? g.find(x => !x.excluida && x.classificacao !== 'outro_servico' && !x.conferida && !x.analise_manual)
+      ?? g.find(x => !x.excluida) ?? g[0]
+    // xml_original: qualquer gêmea que tenha (ex.: a que traz o XML de cancelamento).
+    const xml = g.find(x => x.xml_original)?.xml_original ?? rep.xml_original ?? null
+    return { ...rep, xml_original: xml, conferida: anyConf, excluida: anyExcl, analise_manual: anyAnal, cancelada: anyCancel, classificacao: efClass }
   })
 
   if (!f.incluirExcluidas) linhas = linhas.filter(l => !l.excluida)

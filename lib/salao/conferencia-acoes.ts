@@ -74,14 +74,13 @@ export async function editarComissao(admin: SupabaseClient, id: string, campos: 
   if (Object.keys(novo).length === 0) return { ok: true }
   novo.corrigido_manual = true
 
-  // A competência oficial é a da planilha. Alterá-la não invalida a nota:
-  // somente documento ou unidade diferentes tornam o vínculo incompatível.
+  // O vínculo MANUAL tolera documento e unidade divergentes (profissional trocou
+  // de CNPJ; nota baixada por outra unidade). Portanto editar documento/empresa
+  // NÃO desfaz o vínculo — só o desfazemos se a nota vinculada não existir mais.
   let desvinculou = false
   if (atual.nota_id && ('documento' in novo || 'empresa_id' in novo)) {
-    const { data: n } = await admin.from('salon_notas').select('id, documento, empresa_id, competencia, competencia_conf, data_emissao').eq('id', atual.nota_id).maybeSingle()
-    const docFinal = 'documento' in novo ? dig(String(novo.documento ?? '')) : dig(atual.documento)
-    const empFinal = 'empresa_id' in novo ? novo.empresa_id : atual.empresa_id
-    const incompat = !n || dig(n.documento) !== docFinal || (n.empresa_id !== empFinal)
+    const { data: n } = await admin.from('salon_notas').select('id').eq('id', atual.nota_id).maybeSingle()
+    const incompat = !n
     if (incompat) {
       Object.assign(novo, { nota_id: null, status: 'pendente', nf_numero: null, nf_data: null, nf_valor: null, nf_origem: null, confirmado_em: null })
       await desvincularComissoes(admin, [id])
@@ -110,7 +109,12 @@ export async function editarNota(admin: SupabaseClient, id: string, campos: Part
   const novo: Record<string, unknown> = {}
   for (const c of CAMPOS_NOTA) if (c in campos && campos[c] !== undefined) novo[c] = campos[c]
   if ('documento' in novo && novo.documento != null) novo.documento = dig(String(novo.documento)) || null
-  if ('valor' in novo) novo.valor = Number(novo.valor) || 0
+  if ('valor' in novo) {
+    const b = novo.valor, t = String(b ?? '').trim()
+    const nv = typeof b === 'number' ? b : Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t)
+    if (!Number.isFinite(nv) || nv < 0) return { ok: false, erro: 'Informe um valor de nota válido.' }
+    novo.valor = Math.round(nv * 100) / 100
+  }
   // Edição manual da competência prevalece: limpa o override do casamento
   // automático (competencia_conf) para a correção do usuário valer de fato.
   if ('competencia' in novo) novo.competencia_conf = null

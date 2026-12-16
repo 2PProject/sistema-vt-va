@@ -202,7 +202,10 @@ export function pontuarVinculo(
 // (competencia_conf) → mês da emissão. O sync já grava competencia = dCompet ||
 // mês da emissão, então a coluna `competencia` costuma bastar.
 export function notaComp(n: { competencia_conf?: string | null; competencia?: string | null; data_emissao?: string | null }): string {
-  return (n.competencia || n.competencia_conf || (n.data_emissao ? String(n.data_emissao).slice(0, 7) : '')) as string
+  // competencia_conf (competência do CASAMENTO) tem prioridade sobre competencia
+  // (dCompet do XML, que pode vir errada) — alinhado com o cliente. Era o bug de
+  // nota aparecer no mês errado mesmo após o casamento certo.
+  return (n.competencia_conf || n.competencia || (n.data_emissao ? String(n.data_emissao).slice(0, 7) : '')) as string
 }
 
 const NOTA_COLS = 'id, empresa_id, documento, emitente_nome, numero, valor, data_emissao, competencia, competencia_conf, conferida, excluida, duplicada, observacao, empresas(apelido, razao_social)'
