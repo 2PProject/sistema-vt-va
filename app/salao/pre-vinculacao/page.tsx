@@ -5,6 +5,7 @@ import LayoutAdmin from '../../../components/LayoutAdmin'
 import { supabase,type Empresa } from '../../../lib/supabase'
 import { SALAO_COMPETENCIA_INICIAL, SALAO_ENABLED } from '../../../lib/salao/config'
 import { consultarConferencia,vincularNota,vincularMultiplas,type LinhaConsulta } from '../../../lib/salao/conferencia'
+import { tokensComunsFuzzy,primeiroUltimoBatem } from '../../../lib/salao/nomeMatch'
 import { formatarMoeda,MESES } from '../../../utils/calculoVT'
 
 function mesAtual(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`}
@@ -16,10 +17,13 @@ function fmtMes(m:string){const[a,mm]=m.split('-').map(Number);return mm?`${MESE
 function fmtData(v:string|null){if(!v)return'—';const[a,m,d]=v.slice(0,10).split('-');return d?`${d}/${m}/${a}`:v}
 async function buscarMes(competencia:string,empresaId:string){const f={competencia,empresaId:empresaId||undefined};const p=await consultarConferencia(f,{campo:'nome',dir:'asc'},1,500);const n=Math.ceil(p.total/500);if(n<=1)return p.linhas;const ds=await Promise.all(Array.from({length:n-1},(_,i)=>consultarConferencia(f,{campo:'nome',dir:'asc'},i+2,500)));return[...p.linhas,...ds.flatMap(x=>x.linhas)]}
 function combinacaoUnica(notas:LinhaConsulta[],alvo:number){const alvoCent=Math.round(alvo*100);const dp=new Map<number,LinhaConsulta[][]>([[0,[[]]]]);for(const nota of notas.slice(0,24)){const valor=Math.round(Number(nota.nf_valor||0)*100);if(valor<=0||valor>alvoCent)continue;const atual=[...dp.entries()];for(const[soma,combos]of atual){const nova=soma+valor;if(nova>alvoCent)continue;const destino=dp.get(nova)||[];for(const combo of combos){if(combo.length>=6)continue;const ids=combo.map(x=>x.id).concat(nota.id).sort().join('|');if(!destino.some(x=>x.map(y=>y.id).sort().join('|')===ids))destino.push([...combo,nota]);if(destino.length>=2)break}dp.set(nova,destino.slice(0,2))}if((dp.get(alvoCent)?.length||0)>1)return null}const achadas=dp.get(alvoCent)||[];return achadas.length===1?achadas[0]:null}
-function doc(r:LinhaConsulta){return String(r.documento||'').replace(/\D/g,'')}function chave(r:LinhaConsulta){const d=doc(r);return `${r.empresa_id}|${d.length===11||d.length===14?'doc:'+d:'nome:'+norm(r.nome)}`}function mesEmissao(r:LinhaConsulta){return String(r.nf_data||'').slice(0,7)}function proxMes(m:string){const[a,b]=m.split('-').map(Number);if(!a||!b)return'';return b===12?`${a+1}-01`:`${a}-${String(b+1).padStart(2,'0')}`}function scoreNota(p:LinhaConsulta,n:LinhaConsulta){let score=0;if(doc(p)&&doc(p)===doc(n))score+=45;if(n.mes_ref===p.mes_ref)score+=25;const em=mesEmissao(n);if(em===p.mes_ref||em===proxMes(p.mes_ref))score+=15;if(norm(p.nome)===norm(n.nome))score+=15;return score}
+function doc(r:LinhaConsulta){return String(r.documento||'').replace(/\D/g,'')}function chave(r:LinhaConsulta){const d=doc(r);return `${r.empresa_id}|${d.length===11||d.length===14?'doc:'+d:'nome:'+norm(r.nome)}`}function mesEmissao(r:LinhaConsulta){return String(r.nf_data||'').slice(0,7)}function proxMes(m:string){const[a,b]=m.split('-').map(Number);if(!a||!b)return'';return b===12?`${a+1}-01`:`${a}-${String(b+1).padStart(2,'0')}`}function scoreNota(p:LinhaConsulta,n:LinhaConsulta){let score=0;if(doc(p)&&doc(p)===doc(n))score+=45;if(n.mes_ref===p.mes_ref)score+=25;const em=mesEmissao(n);if(em===p.mes_ref||em===proxMes(p.mes_ref))score+=15;const a=norm(p.nome),b=norm(n.nome);if(a&&a===b)score+=15;else if(a&&foUlt(a,b))score+=12;else if(a&&comuns(a,b)>=2)score+=8;return score}
 // "Mínimo do nome bater": nº de tokens significativos (>2 letras) em comum.
 // norm() já remove acento e caixa, então a comparação é acento/caixa-insensível.
-function comuns(a:string,b:string){const tb=new Set(b.split(' ').filter(x=>x.length>2));return a.split(' ').filter(x=>x.length>2&&tb.has(x)).length}
+// Tokens em comum com TOLERÂNCIA A ERRO (Jaro-Winkler): "Rosalina"≈"Rosalyna".
+function comuns(a:string,b:string){return tokensComunsFuzzy(a.split(' ').filter(x=>x.length>2),b.split(' ').filter(x=>x.length>2))}
+// Primeiro E último nome batem (ex.: "ANA ... DANTAS") — sinal forte de mesma pessoa.
+function foUlt(a:string,b:string){return primeiroUltimoBatem(a.split(' ').filter(x=>x.length>2),b.split(' ').filter(x=>x.length>2))}
 function mesesDiff(a:string,b:string){const pa=(a||'').split('-').map(Number),pb=(b||'').split('-').map(Number);if(pa.length<2||pb.length<2||!pa[0]||!pb[0])return 99;return Math.abs((pa[0]*12+pa[1])-(pb[0]*12+pb[1]))}
 // Regra de ouro: o VALOR sempre tem que bater (exato, soma exata ou centavos).
 // Identidade por CNPJ igual OU nome idêntico OU nome parecido (>=2 tokens).
@@ -35,7 +39,7 @@ function montar(linhas:LinhaConsulta[]):Sugestao[]{
   const alvo=Number(p.valor_comissao||0),d=doc(p),nome=norm(p.nome),docValido=d.length===11||d.length===14
   if(!(alvo>0)||(!docValido&&!nome))continue
   // Mesma PESSOA na mesma unidade: mesmo documento OU >=2 tokens de nome em comum.
-  const cands=notas.filter(n=>n.empresa_id===p.empresa_id&&((docValido&&doc(n)===d)||(nome&&comuns(nome,norm(n.nome))>=2)))
+  const cands=notas.filter(n=>n.empresa_id===p.empresa_id&&((docValido&&doc(n)===d)||(nome&&(comuns(nome,norm(n.nome))>=2||foUlt(nome,norm(n.nome))))))
   if(!cands.length)continue
   // Prioriza: mesma competência, depois mesmo documento, depois mês mais próximo, depois emissão recente.
   const ordena=(arr:LinhaConsulta[])=>arr.slice().sort((a,b)=>(a.mes_ref===p.mes_ref?0:1)-(b.mes_ref===p.mes_ref?0:1)||((docValido&&doc(a)===d)?0:1)-((docValido&&doc(b)===d)?0:1)||mesesDiff(a.mes_ref,p.mes_ref)-mesesDiff(b.mes_ref,p.mes_ref)||String(b.nf_data||'').localeCompare(String(a.nf_data||'')))
@@ -48,15 +52,15 @@ function montar(linhas:LinhaConsulta[]):Sugestao[]{
   // (mesma ou ±1 mês) e candidata ÚNICA — nunca só por valor, nunca ambígua.
   if(!combo?.length&&nome){const fracas=ordena(notas.filter(n=>n.empresa_id===p.empresa_id&&!(docValido&&doc(n)===d)&&comuns(nome,norm(n.nome))===1&&Math.abs(Number(n.nf_valor||0)-alvo)<0.01&&mesesDiff(n.mes_ref,p.mes_ref)<=1));if(fracas.length===1){combo=[fracas[0]];tipo='exata'}}
   if(!combo?.length)continue
-  const mesmoDoc=combo.every(n=>docValido&&doc(n)===d),mesmoNome=combo.every(n=>norm(n.nome)===nome),mesmaComp=combo.every(n=>n.mes_ref===p.mes_ref),dm=Math.min(...combo.map(n=>mesesDiff(n.mes_ref,p.mes_ref)),99),comunsMin=nome?Math.min(...combo.map(n=>comuns(nome,norm(n.nome)))):0
+  const mesmoDoc=combo.every(n=>docValido&&doc(n)===d),mesmoNome=combo.every(n=>norm(n.nome)===nome),mesmaComp=combo.every(n=>n.mes_ref===p.mes_ref),dm=Math.min(...combo.map(n=>mesesDiff(n.mes_ref,p.mes_ref)),99),comunsMin=nome?Math.min(...combo.map(n=>comuns(nome,norm(n.nome)))):0,foUltMin=nome?combo.every(n=>foUlt(nome,norm(n.nome))):false
   // Amarração mínima + análise por cenário na competência:
   //  • CNPJ igual: âncora forte → aceita qualquer período (só marca o desvio).
-  //  • nome idêntico: aceita até 3 meses de distância.
+  //  • nome idêntico OU primeiro+último nome batem: aceita até 3 meses.
   //  • nome parecido (>=2 tokens): só até ±1 mês (mais discrepante = descarta).
   const parcial=!mesmoDoc&&!mesmoNome
-  if(!mesmoDoc&&((mesmoNome&&dm>3)||(parcial&&dm>1)))continue
-  const motivos=[mesmoDoc?'CNPJ/CPF idêntico':mesmoNome?'nome idêntico':comunsMin>=2?'nome parecido (documento diferente)':'1 parte do nome + valor exato',tipo==='soma'?`${combo.length} notas somam ${formatarMoeda(alvo)}`:tipo==='aprox'?'valor aproximado (centavos)':`valor exato ${formatarMoeda(alvo)}`,mesmaComp?'mesma competência':dm<=1?'competência ±1 mês':'competência diferente',(!mesmoDoc||!mesmaComp)?'confira antes de confirmar':''].filter(Boolean)
-  let confianca=(mesmoDoc?85:mesmoNome?75:comunsMin>=2?62:55)+(mesmaComp?10:dm<=1?0:dm<=2?-10:-20)-(tipo==='aprox'?8:0)-(tipo==='soma'?4:0)
+  if(!mesmoDoc){const forte=mesmoNome||foUltMin;if((forte&&dm>3)||(!forte&&dm>1))continue}
+  const motivos=[mesmoDoc?'CNPJ/CPF idêntico':mesmoNome?'nome idêntico':foUltMin?'primeiro e último nome batem (CNPJ diferente)':comunsMin>=2?'nome parecido (documento diferente)':'1 parte do nome + valor exato',tipo==='soma'?`${combo.length} notas somam ${formatarMoeda(alvo)}`:tipo==='aprox'?'valor aproximado (centavos)':`valor exato ${formatarMoeda(alvo)}`,mesmaComp?'mesma competência':dm<=1?'competência ±1 mês':'competência diferente',(!mesmoDoc||!mesmaComp)?'confira antes de confirmar':''].filter(Boolean)
+  let confianca=(mesmoDoc?85:mesmoNome?75:foUltMin?72:comunsMin>=2?62:55)+(mesmaComp?10:dm<=1?0:dm<=2?-10:-20)-(tipo==='aprox'?8:0)-(tipo==='soma'?4:0)
   confianca=Math.max(40,Math.min(100,confianca))
   candidatas.push({id:`${p.id}|${combo.map(n=>n.id).sort().join('+')}`,profissional:p,notas:combo,selecionada:confianca>=85&&mesmaComp,confianca,motivos})
  }
