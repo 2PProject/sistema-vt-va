@@ -138,16 +138,28 @@ export async function POST(req: Request) {
     }
     // Marca como excluída qualquer nota já gravada que agora consta cancelada.
     let canceladasMarcadas = 0
-    if (canceladasChaves.length) {
+    const chavesCanc = Array.from(new Set(canceladasChaves))
+    for (let i = 0; i < chavesCanc.length; i += 100) {   // fragmenta: chaves de 50 dígitos estouram a URL em lote grande
       const { count } = await admin.from('salon_notas')
         .update({ excluida: true, excluida_motivo: 'Cancelada na origem (NFS-e cancelada)', excluida_em: new Date().toISOString() }, { count: 'exact' })
-        .eq('empresa_id', empresaId).eq('excluida', false).in('chave', Array.from(new Set(canceladasChaves)))
-      canceladasMarcadas = count ?? 0
+        .eq('empresa_id', empresaId).eq('excluida', false).in('chave', chavesCanc.slice(i, i + 100))
+      canceladasMarcadas += count ?? 0
     }
 
-    const { data: existentes, error: erroExistentes } = await admin.from('salon_notas')
-      .select('chave, documento, numero, data_emissao, valor').eq('empresa_id', empresaId)
-    if (erroExistentes) throw erroExistentes
+    // BUG corrigido: antes lia só 1000 notas (limite do PostgREST) para deduplicar.
+    // Em unidades com +1000 notas, a dedup era incompleta e REIMPORTAR DUPLICAVA.
+    // Agora pagina todas as notas da unidade.
+    type ExistNota = { chave: string | null; documento: string | null; numero: string | null; data_emissao: string | null; valor: number | null }
+    const existentes: ExistNota[] = []
+    for (let off = 0; off < 500000; off += 1000) {
+      const { data, error } = await admin.from('salon_notas')
+        .select('chave, documento, numero, data_emissao, valor').eq('empresa_id', empresaId)
+        .order('id', { ascending: true }).range(off, off + 999)
+      if (error) throw error
+      if (!data || data.length === 0) break
+      existentes.push(...(data as ExistNota[]))
+      if (data.length < 1000) break
+    }
     const identidade = (n: { chave?: string | null; documento?: string | null; numero?: string | null; data_emissao?: string | null; valor?: number | null }) =>
       n.chave || `${n.documento || ''}|${n.numero || ''}|${n.data_emissao || ''}|${Number(n.valor || 0).toFixed(2)}`
     const jaExiste = new Set((existentes || []).flatMap(n => [identidade(n), `${n.documento || ''}|${n.numero || ''}|${n.data_emissao || ''}|${Number(n.valor || 0).toFixed(2)}`]))
