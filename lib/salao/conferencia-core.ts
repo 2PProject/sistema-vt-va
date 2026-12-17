@@ -16,6 +16,7 @@
 // só as 1000 notas mais antigas vinham, e as do mês ficavam de fora).
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { SALAO_COMPETENCIA_INICIAL } from './config'
+import { normNome } from './nomeMatch'
 
 export type Esperada = {
   id: string
@@ -975,4 +976,60 @@ export async function corrigirCnpj(admin: SupabaseClient, comissaoId: string, do
   const { error } = await admin.from('salon_comissoes').update({ documento: doc, pendencia: null }).eq('id', comissaoId)
   if (error) return { ok: false, erro: error.message }
   return { ok: true }
+}
+
+// ── APRENDIZADO: memória dos vínculos JÁ CONFIRMADOS ──────────────────────────
+// Toda nota que você confirmou ensina o par "profissional ↔ CNPJ da nota". Como
+// o profissional troca de CNPJ (fecha uma empresa, abre outra), guardamos por
+// NOME normalizado o conjunto de CNPJs já confirmados — e o reverso CNPJ→nome —
+// para reconhecer o profissional nas próximas notas, inclusive em CNPJ novo.
+export type Aprendizado = {
+  porNome: Record<string, string[]>                          // nomeNorm → [CNPJs já confirmados]
+  porCnpj: Record<string, { nome: string; documento: string }> // CNPJ da nota → profissional
+}
+export async function aprendizadoVinculos(admin: SupabaseClient, empresaId?: string): Promise<Aprendizado> {
+  // 1) Comissões conferidas (nome + documento da planilha + nota legada)
+  type Com = { id: string; nome: string | null; documento: string | null; nota_id: string | null }
+  const comiss = new Map<string, Com>()
+  for (let off = 0; off < 200000; off += 1000) {
+    let q = admin.from('salon_comissoes').select('id, nome, documento, nota_id, empresa_id, status')
+      .eq('status', 'conferida').order('id', { ascending: true }).range(off, off + 999)
+    if (empresaId) q = q.eq('empresa_id', empresaId)
+    const { data } = await q
+    if (!data || data.length === 0) break
+    for (const c of data as Com[]) comiss.set(c.id, c)
+    if (data.length < 1000) break
+  }
+  if (comiss.size === 0) return { porNome: {}, porCnpj: {} }
+  // 2) Relações M:N das comissões conferidas (nota pode ser múltipla)
+  const comIds = [...comiss.keys()]
+  const notaIdsPorCom = new Map<string, Set<string>>()
+  for (let i = 0; i < comIds.length; i += 200) {
+    const { data } = await admin.from('salon_comissao_notas').select('comissao_id, nota_id').in('comissao_id', comIds.slice(i, i + 200))
+    for (const r of (data ?? []) as { comissao_id: string; nota_id: string }[]) {
+      (notaIdsPorCom.get(r.comissao_id) ?? notaIdsPorCom.set(r.comissao_id, new Set()).get(r.comissao_id)!).add(r.nota_id)
+    }
+  }
+  // inclui o vínculo legado (coluna nota_id) quando não houver M:N
+  for (const c of comiss.values()) if (c.nota_id && !(notaIdsPorCom.get(c.id)?.size)) (notaIdsPorCom.get(c.id) ?? notaIdsPorCom.set(c.id, new Set()).get(c.id)!).add(c.nota_id)
+  // 3) Documento (CNPJ) das notas vinculadas
+  const todasNotas = Array.from(new Set([...notaIdsPorCom.values()].flatMap(s => [...s])))
+  const docNota = new Map<string, string>()
+  for (let i = 0; i < todasNotas.length; i += 200) {
+    const { data } = await admin.from('salon_notas').select('id, documento').in('id', todasNotas.slice(i, i + 200))
+    for (const n of (data ?? []) as { id: string; documento: string | null }[]) docNota.set(n.id, dig(n.documento))
+  }
+  // 4) Monta os mapas
+  const porNome: Record<string, Set<string>> = {}
+  const porCnpj: Record<string, { nome: string; documento: string }> = {}
+  for (const c of comiss.values()) {
+    const nomeNorm = normNome(c.nome)
+    const ids = notaIdsPorCom.get(c.id); if (!ids) continue
+    for (const nid of ids) {
+      const cnpj = docNota.get(nid); if (!cnpj || (cnpj.length !== 11 && cnpj.length !== 14)) continue
+      if (nomeNorm) (porNome[nomeNorm] ?? (porNome[nomeNorm] = new Set())).add(cnpj)
+      if (!porCnpj[cnpj]) porCnpj[cnpj] = { nome: c.nome ?? '', documento: dig(c.documento) }
+    }
+  }
+  return { porNome: Object.fromEntries(Object.entries(porNome).map(([k, v]) => [k, [...v]])), porCnpj }
 }

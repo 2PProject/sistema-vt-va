@@ -95,6 +95,12 @@ export async function consultarConferencia(filtros: Filtros, ord: Ordenacao, pag
   return j as ConsultaResultado
 }
 
+/** Memória dos vínculos já confirmados: nome → CNPJs; CNPJ → profissional. */
+export async function aprendizadoVinculos(empresaId?: string): Promise<{ porNome: Record<string, string[]>; porCnpj: Record<string, { nome: string; documento: string }> }> {
+  const j = await post({ acao: 'aprendizado', empresaId })
+  return j?.ok ? { porNome: j.porNome || {}, porCnpj: j.porCnpj || {} } : { porNome: {}, porCnpj: {} }
+}
+
 export async function excluirComissao(comissaoId: string, usuario?: string) {
   return post({ acao: 'excluirComissao', comissaoId, usuario })
 }
