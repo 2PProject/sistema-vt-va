@@ -180,7 +180,11 @@ export async function POST(req: Request) {
     }
 
     let conferidas = 0, pendentes = 0, divergencias = 0
-    const competencias = Array.from(new Set(novas.map(n => n.competencia).filter(Boolean))).sort()
+    // BUG corrigido: antes reconciliava só as competências das notas NOVAS. Quando
+    // todas eram duplicadas (já baixadas), o loop rodava vazio e a conferência NÃO
+    // rodava — as comissões ficavam "fora do prazo" para sempre. Agora reconcilia
+    // as competências de TODAS as notas válidas do arquivo (novas ou já existentes).
+    const competencias = Array.from(new Set(lidas.map(n => n.competencia).filter(Boolean))).sort()
     for (const competencia of competencias) {
       const resultado = await reconciliar(admin, competencia, empresaId)
       conferidas += resultado.conferidas
