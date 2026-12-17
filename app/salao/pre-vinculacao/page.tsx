@@ -49,7 +49,7 @@ function montar(linhas:LinhaConsulta[],apr:Aprendizado):Sugestao[]{
   if(!cands.length)continue
   // Prioriza: mesma competência, depois mesmo documento, depois mês mais próximo, depois emissão recente.
   const ordena=(arr:LinhaConsulta[])=>arr.slice().sort((a,b)=>(a.mes_ref===p.mes_ref?0:1)-(b.mes_ref===p.mes_ref?0:1)||((docValido&&doc(a)===d)?0:1)-((docValido&&doc(b)===d)?0:1)||mesesDiff(a.mes_ref,p.mes_ref)-mesesDiff(b.mes_ref,p.mes_ref)||String(b.nf_data||'').localeCompare(String(a.nf_data||'')))
-  let combo:LinhaConsulta[]|null=null,tipo:'exata'|'soma'|'aprox'|'revisar'='exata'
+  let combo:LinhaConsulta[]|null=null,tipo:'exata'|'soma'|'aprox'='exata'
   const exatas=ordena(cands.filter(n=>Math.abs(Number(n.nf_valor||0)-alvo)<0.01))
   if(exatas.length)combo=[exatas[0]]
   else{const soma=combinacaoUnica(ordena(cands),alvo);if(soma?.length){combo=soma;tipo='soma'}
@@ -62,10 +62,6 @@ function montar(linhas:LinhaConsulta[],apr:Aprendizado):Sugestao[]{
   // (doc/raiz/nome) + candidata ÚNICA + ±1 mês. Sempre confirmado pelo gestor.
   let outraUnidade=false
   if(!combo?.length){const cross=ordena(notas.filter(n=>n.empresa_id!==p.empresa_id&&ident(n)&&Math.abs(Number(n.nf_valor||0)-alvo)<0.01));if(cross.length===1){combo=[cross[0]];tipo='exata';outraUnidade=true}}
-  // REVISÃO: nome FORTE (idêntico / primeiro+último / CNPJ igual / CNPJ já
-  // confirmado antes) mas SEM valor batendo → a nota é claramente deste
-  // profissional, só diverge o valor. Mostra a diferença, nunca auto-seleciona.
-  if(!combo?.length&&nome){const fortes=cands.filter(n=>norm(n.nome)===nome||foUlt(nome,norm(n.nome))||(docValido&&doc(n)===d)||cnpjsHist.has(doc(n)));if(fortes.length){combo=[fortes.reduce((a,b)=>Math.abs(Number(a.nf_valor||0)-alvo)<=Math.abs(Number(b.nf_valor||0)-alvo)?a:b)];tipo='revisar'}}
   if(!combo?.length)continue
   const mesmoDoc=combo.every(n=>docValido&&doc(n)===d),cnpjConhecido=!combo.every(n=>docValido&&doc(n)===d)&&combo.every(n=>cnpjsHist.has(doc(n))),mesmaRaiz=!combo.every(n=>docValido&&doc(n)===d)&&!cnpjConhecido&&!!pRaiz&&combo.every(n=>raiz(n.documento)===pRaiz),mesmoNome=combo.every(n=>norm(n.nome)===nome),mesmaComp=combo.every(n=>n.mes_ref===p.mes_ref),dm=Math.min(...combo.map(n=>mesesDiff(n.mes_ref,p.mes_ref)),99),comunsMin=nome?Math.min(...combo.map(n=>comuns(nome,norm(n.nome)))):0,foUltMin=nome?combo.every(n=>foUlt(nome,norm(n.nome))):false
   // Amarração mínima + cenário na competência:
@@ -76,10 +72,9 @@ function montar(linhas:LinhaConsulta[],apr:Aprendizado):Sugestao[]{
   // Com VALOR EXATO e identidade forte, a competência NÃO bloqueia: as notas saem
   // FORA DO PRAZO (ex.: emitidas todas em dezembro para serviços de meses atrás).
   const identidadeForte=mesmoDoc||cnpjConhecido||mesmaRaiz||mesmoNome||foUltMin
-  if(!identidadeForte){if(dm>1)continue}else if(tipo!=='exata'&&tipo!=='revisar'&&dm>3)continue
-  const difVal=Math.round((combo.reduce((s,n)=>s+Number(n.nf_valor||0),0)-alvo)*100)/100
-  const motivos=[mesmoDoc?'CNPJ/CPF idêntico':cnpjConhecido?'CNPJ já confirmado antes p/ este profissional':mesmaRaiz?'mesma raiz de CNPJ (nova filial/MEI)':mesmoNome?'nome idêntico':foUltMin?'primeiro e último nome batem (CNPJ diferente)':comunsMin>=2?'nome parecido (documento diferente)':'1 parte do nome + valor exato',tipo==='revisar'?`⚠ VALOR DIVERGE: nota ${formatarMoeda(combo.reduce((s,n)=>s+Number(n.nf_valor||0),0))} × comissão ${formatarMoeda(alvo)} (${difVal>0?'+':''}${formatarMoeda(difVal)})`:tipo==='soma'?`${combo.length} notas somam ${formatarMoeda(alvo)}`:tipo==='aprox'?'valor aproximado (centavos)':`valor exato ${formatarMoeda(alvo)}`,mesmaComp?'mesma competência':dm<=1?'competência ±1 mês':dm<=3?'competência diferente':'⏰ emitida fora do prazo (competência distante)',outraUnidade?'⚠ OUTRA UNIDADE':'',(tipo==='revisar'||!mesmoDoc&&!cnpjConhecido||!mesmaComp||outraUnidade)?'confira antes de confirmar':''].filter(Boolean)
-  let confianca=(mesmoDoc?85:cnpjConhecido?86:mesmaRaiz?80:mesmoNome?75:foUltMin?72:comunsMin>=2?62:55)+(mesmaComp?10:dm<=1?0:dm<=2?-10:-20)-(tipo==='aprox'?8:0)-(tipo==='soma'?4:0)-(tipo==='revisar'?32:0)-(outraUnidade?15:0)
+  if(!identidadeForte){if(dm>1)continue}else if(tipo!=='exata'&&dm>3)continue
+  const motivos=[mesmoDoc?'CNPJ/CPF idêntico':cnpjConhecido?'CNPJ já confirmado antes p/ este profissional':mesmaRaiz?'mesma raiz de CNPJ (nova filial/MEI)':mesmoNome?'nome idêntico':foUltMin?'primeiro e último nome batem (CNPJ diferente)':comunsMin>=2?'nome parecido (documento diferente)':'1 parte do nome + valor exato',tipo==='soma'?`${combo.length} notas somam ${formatarMoeda(alvo)}`:tipo==='aprox'?'valor aproximado (centavos)':`valor exato ${formatarMoeda(alvo)}`,mesmaComp?'mesma competência':dm<=1?'competência ±1 mês':dm<=3?'competência diferente':'⏰ emitida fora do prazo (competência distante)',outraUnidade?'⚠ OUTRA UNIDADE':'',(!mesmoDoc&&!cnpjConhecido||!mesmaComp||outraUnidade)?'confira antes de confirmar':''].filter(Boolean)
+  let confianca=(mesmoDoc?85:cnpjConhecido?86:mesmaRaiz?80:mesmoNome?75:foUltMin?72:comunsMin>=2?62:55)+(mesmaComp?10:dm<=1?0:dm<=2?-10:-20)-(tipo==='aprox'?8:0)-(tipo==='soma'?4:0)-(outraUnidade?15:0)
   confianca=Math.max(40,Math.min(100,confianca))
   candidatas.push({id:`${p.id}|${combo.map(n=>n.id).sort().join('+')}`,profissional:p,notas:combo,selecionada:(mesmoDoc||cnpjConhecido)&&mesmaComp&&tipo==='exata'&&!outraUnidade,confianca,motivos})
  }
