@@ -16,7 +16,7 @@
 // só as 1000 notas mais antigas vinham, e as do mês ficavam de fora).
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { SALAO_COMPETENCIA_INICIAL } from './config'
-import { normNome } from './nomeMatch'
+import { normNome, tokensNome, primeiroUltimoBatem } from './nomeMatch'
 
 export type Esperada = {
   id: string
@@ -301,6 +301,27 @@ async function comissoesDaCompetencia(admin: SupabaseClient, competencia: string
  * Reconcilia uma competência usando somente correspondências automáticas inequívocas.
  * Não classifica como processada uma nota que permaneceu sem vínculo.
  */
+// Notas LIVRES (sem vínculo) de uma ou mais unidades, qualquer competência —
+// base do casamento por NOME quando o CNPJ não bate.
+type NotaLivreRow = { id: string; empresa_id: string; documento: string | null; emitente_nome: string | null; numero: string | null; valor: number | null; data_emissao: string | null; competencia: string | null; competencia_conf: string | null }
+async function notasLivresDaEmpresa(admin: SupabaseClient, empresaIds: string[]): Promise<NotaLivreRow[]> {
+  const out: NotaLivreRow[] = []
+  for (let i = 0; i < empresaIds.length; i += 50) {
+    const lote = empresaIds.slice(i, i + 50)
+    for (let off = 0; off < 300000; off += 1000) {
+      const { data } = await admin.from('salon_notas')
+        .select('id, empresa_id, documento, emitente_nome, numero, valor, data_emissao, competencia, competencia_conf')
+        .in('empresa_id', lote).eq('conferida', false).eq('excluida', false).eq('cancelada', false).eq('analise_manual', false)
+        .or('classificacao.is.null,classificacao.eq.profissional')
+        .order('id', { ascending: true }).range(off, off + 999)
+      if (!data || data.length === 0) break
+      out.push(...(data as NotaLivreRow[]))
+      if (data.length < 1000) break
+    }
+  }
+  return out
+}
+
 export async function reconciliar(admin: SupabaseClient, competencia: string, empresaId?: string):
   Promise<{ conferidas: number; pendentes: number; divergencias: number; outraEmpresa: number }> {
   if (competencia < SALAO_COMPETENCIA_INICIAL) return { conferidas: 0, pendentes: 0, divergencias: 0, outraEmpresa: 0 }
@@ -426,6 +447,32 @@ export async function reconciliar(admin: SupabaseClient, competencia: string, em
     if (arr?.length !== 1) continue
     if (mesesDiff(arr[0].comp, competencia) > 1) continue
     await casar(p, arr, arr[0])
+  }
+
+  // ── Passe 4 — AUTOMAÇÃO MÁXIMA (seguro): nome + VALOR EXATO quando o CNPJ mudou,
+  // ou CNPJ já confirmado antes para este profissional. Cobre os casos que os
+  // passes por CNPJ não pegam (trocou de CNPJ, sem documento na planilha). Só casa
+  // quando a candidata é ÚNICA (zero ambiguidade) e o valor é EXATO.
+  const aindaPend = pend.filter(p => !feitos.has(p.id) && normNome(p.nome) && (Number(p.valor_comissao) || 0) > 0)
+  if (aindaPend.length) {
+    const empresas = Array.from(new Set(aindaPend.map(p => p.empresa_id)))
+    const livres = (await notasLivresDaEmpresa(admin, empresas)).filter(n => Number(n.valor) > 0 && !usadas.has(n.id))
+    const apr = await aprendizadoVinculos(admin, empresaId)
+    const usadasPasse = new Set<string>()
+    for (const p of aindaPend) {
+      if (feitos.has(p.id)) continue
+      const alvo = Number(p.valor_comissao) || 0
+      const nomeP = normNome(p.nome), tokP = tokensNome(p.nome), cnpjsHist = new Set(apr.porNome[nomeP] || [])
+      const cands = livres.filter(n => !usadasPasse.has(n.id)
+        && n.empresa_id === p.empresa_id
+        && Math.abs((Number(n.valor) || 0) - alvo) < 0.01
+        && (normNome(n.emitente_nome) === nomeP || primeiroUltimoBatem(tokP, tokensNome(n.emitente_nome)) || cnpjsHist.has(dig(n.documento))))
+      if (cands.length !== 1) continue
+      const n = cands[0]
+      usadasPasse.add(n.id)
+      const cand: Cand = { id: n.id, empresa_id: n.empresa_id, valor: Number(n.valor) || 0, numero: n.numero, data_emissao: n.data_emissao, comp: notaComp(n) }
+      await casar(p, [cand], cand)
+    }
   }
 
   return { conferidas, pendentes: pend.length - conferidas, divergencias, outraEmpresa }
