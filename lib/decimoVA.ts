@@ -11,8 +11,8 @@ export type Registro13 = {
   funcionario_id: string
   empresa_id: string
   ano: number
-  valor_parcela: number        // valor líquido da 1ª parcela (Novembro)
-  valor2a: number | null       // valor líquido da 2ª parcela (Dezembro); null = igual à 1ª
+  valor_parcela: number        // valor líquido da 1ª parcela (Novembro); 0 = não está na planilha de Novembro
+  valor2a: number | null       // valor líquido da 2ª parcela (Dezembro); null = não está na planilha de Dezembro
   funcionarioNome: string
   funcao: string
   empresaNome: string
@@ -23,10 +23,16 @@ export type Registro13 = {
 
 const cent = (v: number) => Math.round((Number(v) || 0) * 100) / 100
 
-// Parcelas em VALOR LÍQUIDO: Novembro = valor importado; Dezembro = o líquido
-// que o usuário lançar (quando vazio, repete o de Novembro). Total = soma.
+// Parcelas em VALOR LÍQUIDO, cada uma SÓ com o que foi importado na sua planilha:
+// Novembro = planilha da 1ª parcela; Dezembro = planilha da 2ª parcela. Quem só
+// está em Novembro (ex.: desligado — recebeu a 2ª na rescisão) não recebe em
+// Dezembro; quem só está em Dezembro (ex.: admitido no fim do ano) só recebe a 2ª.
+// Dezembro NUNCA repete Novembro. Total = soma.
+export type Parcela13 = 1 | 2
 export const parcela1_13 = (r: Registro13) => cent(r.valor_parcela)
-export const parcela2_13 = (r: Registro13) => cent(r.valor2a == null ? r.valor_parcela : r.valor2a)
+export const parcela2_13 = (r: Registro13) => cent(r.valor2a ?? 0)
+export const recebeParcela1 = (r: Registro13) => parcela1_13(r) > 0
+export const recebeParcela2 = (r: Registro13) => r.valor2a != null && parcela2_13(r) > 0
 export const total13 = (r: Registro13) => cent(parcela1_13(r) + parcela2_13(r))
 
 function baixarBlob(blob: Blob, nome: string) {
@@ -41,23 +47,52 @@ export function importarPlanilha13(arquivo: File) { return importarPlanilhaSalar
 export function baixarModelo13(empresaId?: string) { return baixarModeloPlanilhaSalarios(empresaId) }
 
 /**
- * Grava o 13º VA do ano. `modo`:
- *  - 'parcela' (padrão): o valor da planilha é o VA de CADA parcela (nov e dez).
- *  - 'total'  : o valor da planilha é o total do 13º → divide 50/50 nas 2 parcelas.
+ * Grava UMA parcela do 13º VA a partir da planilha importada. A planilha é a
+ * fonte da verdade da parcela, para as empresas que ela contém:
+ *  - quem está na planilha recebe o valor (líquido) nessa parcela;
+ *  - quem já estava gravado nessas empresas mas NÃO está na planilha fica sem
+ *    essa parcela (Nov → 0; Dez → vazio), sem mexer na outra parcela;
+ *  - registro que fica sem nenhuma das duas parcelas é removido.
  */
-export async function processar13(linhas: LinhaImportSalario[], ano: number, modo: 'parcela' | 'total'): Promise<{ gravados: number; erro?: string }> {
+export async function processar13(linhas: LinhaImportSalario[], ano: number, parcela: Parcela13): Promise<{ gravados: number; retirados: number; erro?: string }> {
   const agora = new Date().toISOString()
-  const rows = linhas.map((l) => ({
-    funcionario_id: l.funcionarioId,
-    empresa_id: l.empresaId,
-    ano,
-    valor_parcela: modo === 'total' ? cent(l.valorLiquido / 2) : cent(l.valorLiquido),
-    atualizado_em: agora,
-  }))
-  if (!rows.length) return { gravados: 0 }
+  // Mesma pessoa repetida na planilha: soma os valores (uma linha por funcionário).
+  const porFunc = new Map<string, { funcionario_id: string; empresa_id: string; valor: number }>()
+  for (const l of linhas) {
+    const a = porFunc.get(l.funcionarioId)
+    if (a) a.valor = cent(a.valor + l.valorLiquido)
+    else porFunc.set(l.funcionarioId, { funcionario_id: l.funcionarioId, empresa_id: l.empresaId, valor: cent(l.valorLiquido) })
+  }
+  const lista = [...porFunc.values()]
+  if (!lista.length) return { gravados: 0, retirados: 0 }
+  const rows = lista.map((x) => parcela === 1
+    ? { funcionario_id: x.funcionario_id, empresa_id: x.empresa_id, ano, valor_parcela: x.valor, atualizado_em: agora }
+    : { funcionario_id: x.funcionario_id, empresa_id: x.empresa_id, ano, valor_2a: x.valor, atualizado_em: agora })
   const { error } = await supabase.from('pagamento_13_va').upsert(rows, { onConflict: 'funcionario_id,ano' })
-  if (error) return { gravados: 0, erro: error.message }
-  return { gravados: rows.length }
+  if (error) return { gravados: 0, retirados: 0, erro: /valor_2a/.test(error.message) ? 'Rode a migração supabase_pagamento_13_va_valor2a.sql no Supabase.' : error.message }
+
+  // Quem já estava gravado nas empresas da planilha mas não veio nela: sai desta parcela.
+  const empresas = Array.from(new Set(lista.map((x) => x.empresa_id)))
+  const naPlanilha = new Set(lista.map((x) => x.funcionario_id))
+  const { data: existentes, error: errSel } = await supabase.from('pagamento_13_va')
+    .select('id, funcionario_id, valor_parcela, valor_2a').eq('ano', ano).in('empresa_id', empresas)
+  if (errSel) return { gravados: rows.length, retirados: 0, erro: errSel.message }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const fora = ((existentes ?? []) as any[]).filter((r) => !naPlanilha.has(r.funcionario_id))
+  const outraVazia = (r: { valor_parcela: number | null; valor_2a: number | null }) =>
+    parcela === 1 ? r.valor_2a == null || Number(r.valor_2a) <= 0 : !(Number(r.valor_parcela) > 0)
+  const apagar = fora.filter(outraVazia).map((r) => r.id as string)
+  const limpar = fora.filter((r) => !outraVazia(r)).map((r) => r.id as string)
+  for (let i = 0; i < apagar.length; i += 200) {
+    const { error: e } = await supabase.from('pagamento_13_va').delete().in('id', apagar.slice(i, i + 200))
+    if (e) return { gravados: rows.length, retirados: 0, erro: e.message }
+  }
+  const patch = parcela === 1 ? { valor_parcela: 0, atualizado_em: agora } : { valor_2a: null, atualizado_em: agora }
+  for (let i = 0; i < limpar.length; i += 200) {
+    const { error: e } = await supabase.from('pagamento_13_va').update(patch).in('id', limpar.slice(i, i + 200))
+    if (e) return { gravados: rows.length, retirados: 0, erro: e.message }
+  }
+  return { gravados: rows.length, retirados: fora.length }
 }
 
 /** Lista o 13º VA já gravado do ano (opcionalmente por empresa). */
@@ -86,7 +121,7 @@ export async function listar13(ano: number, empresaId?: string): Promise<Registr
   }).sort((a, b) => a.empresaNome.localeCompare(b.empresaNome, 'pt-BR') || a.funcionarioNome.localeCompare(b.funcionarioNome, 'pt-BR'))
 }
 
-/** Lança/edita o valor líquido da 2ª parcela (Dezembro). null/ vazio = igual à 1ª. */
+/** Ajusta o valor líquido da 2ª parcela (Dezembro). null/vazio = não recebe em Dezembro. */
 export async function salvarValor2a(id: string, valor: number | null): Promise<{ ok: boolean; erro?: string }> {
   const { error } = await supabase.from('pagamento_13_va')
     .update({ valor_2a: valor == null ? null : cent(Math.max(0, valor)), atualizado_em: new Date().toISOString() }).eq('id', id)
@@ -186,7 +221,7 @@ export async function gerarRecibos13(regs: Registro13[], ano: number): Promise<v
     for (const [rot, val] of parc) {
       d.rect(M + 4, y, areaW - 8, 9)
       d.setFont('helvetica', 'normal'); d.setFontSize(9); d.setTextColor(...TXT); d.text(rot, M + 7, y + 6)
-      d.setFont('helvetica', 'bold'); d.text(formatarMoeda(val), W - M - 7, y + 6, { align: 'right' })
+      d.setFont('helvetica', 'bold'); d.text(val > 0 ? formatarMoeda(val) : 'Não recebe', W - M - 7, y + 6, { align: 'right' })
       y += 9
     }
     d.setFillColor(238, 242, 247); d.rect(M + 4, y, areaW - 8, 9, 'F'); d.rect(M + 4, y, areaW - 8, 9)

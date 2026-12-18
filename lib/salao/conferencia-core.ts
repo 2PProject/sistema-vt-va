@@ -289,6 +289,49 @@ async function notasUsadas(admin: SupabaseClient, competencia?: string): Promise
   return set
 }
 
+/**
+ * Identidade fiscal de uma NFS-e: CNPJ do emitente + número + valor. A mesma
+ * nota pode estar gravada DUAS vezes em salon_notas (ex.: baixada pelo ADN e
+ * depois importada por XML, ou por certificados de unidades diferentes). Os
+ * vínculos são por id, então a "cópia" que não foi vinculada continuava
+ * aparecendo como nota sem vínculo — pendente — mesmo com a nota já conferida.
+ */
+export function chaveNota(n: { documento?: string | null; numero?: string | null; valor?: number | string | null }): string {
+  const doc = dig(n.documento)
+  const num = String(n.numero ?? '').replace(/\D/g, '').replace(/^0+/, '')
+  if (!doc || !num) return ''
+  return `${doc}|${num}|${(Number(n.valor) || 0).toFixed(2)}`
+}
+
+/** Chaves (chaveNota) das notas JÁ VINCULADAS entre as notas dadas. */
+function chavesUsadasDe(notas: { id: string; documento?: string | null; numero?: string | null; valor?: number | string | null }[], usadas: Set<string>): Set<string> {
+  const out = new Set<string>()
+  for (const n of notas) if (usadas.has(n.id)) { const k = chaveNota(n); if (k) out.add(k) }
+  return out
+}
+
+/**
+ * Chaves das notas já vinculadas dos CNPJs informados (consulta no banco, sem
+ * filtros de conferida/unidade) — para descartar cópias de notas já usadas.
+ */
+async function chavesUsadasDosDocumentos(admin: SupabaseClient, docs: string[], usadas: Set<string>): Promise<Set<string>> {
+  const out = new Set<string>()
+  const lista = Array.from(new Set(docs.map(dig).filter(Boolean)))
+  for (let i = 0; i < lista.length; i += 200) {
+    const lote = lista.slice(i, i + 200)
+    const rows = await paginado((de, ate) => admin.from('salon_notas').select('id, documento, numero, valor').in('documento', lote).order('id', { ascending: true }).range(de, ate) as unknown as QB)
+    for (const k of chavesUsadasDe(rows as { id: string; documento: string | null; numero: string | null; valor: number | null }[], usadas)) out.add(k)
+  }
+  return out
+}
+
+/** Cópia (outro id) de uma nota que já está vinculada? */
+function copiaDeUsada(n: { id: string; documento?: string | null; numero?: string | null; valor?: number | string | null }, usadas: Set<string>, chaves: Set<string>): boolean {
+  if (usadas.has(n.id)) return false
+  const k = chaveNota(n)
+  return !!k && chaves.has(k)
+}
+
 async function comissoesDaCompetencia(admin: SupabaseClient, competencia: string, empresaId?: string): Promise<NotaRow[]> {
   return paginado((de, ate) => {
     let q = admin.from('salon_comissoes').select('*, empresas(apelido, razao_social)').eq('mes_ref', competencia).order('id', { ascending: true }).range(de, ate)
@@ -344,9 +387,10 @@ export async function reconciliar(admin: SupabaseClient, competencia: string, em
   const notas = (await notasDosDocumentos(admin, docsPendentes)).filter(n => Number(n.valor) > 0)
 
   type Cand = { id: string; empresa_id: string; valor: number; numero: string | null; data_emissao: string | null; comp: string }
+  const chavesUsadas = chavesUsadasDe(notas, usadas)
   const porDoc = new Map<string, Cand[]>()
   for (const n of notas) {
-    if (usadas.has(n.id) || n.excluida || n.conferida) continue
+    if (usadas.has(n.id) || n.excluida || n.conferida || copiaDeUsada(n, usadas, chavesUsadas)) continue
     const k = dig(n.documento)
     if (!k) continue
     const cand: Cand = { id: n.id, empresa_id: n.empresa_id, valor: Number(n.valor) || 0, numero: n.numero, data_emissao: n.data_emissao, comp: notaComp(n) }
@@ -456,7 +500,9 @@ export async function reconciliar(admin: SupabaseClient, competencia: string, em
   const aindaPend = pend.filter(p => !feitos.has(p.id) && normNome(p.nome) && (Number(p.valor_comissao) || 0) > 0)
   if (aindaPend.length) {
     const empresas = Array.from(new Set(aindaPend.map(p => p.empresa_id)))
-    const livres = (await notasLivresDaEmpresa(admin, empresas)).filter(n => Number(n.valor) > 0 && !usadas.has(n.id))
+    const livresBrutas = (await notasLivresDaEmpresa(admin, empresas)).filter(n => Number(n.valor) > 0 && !usadas.has(n.id))
+    const chavesLivres = await chavesUsadasDosDocumentos(admin, livresBrutas.map(n => n.documento || ''), usadas)
+    const livres = livresBrutas.filter(n => !copiaDeUsada(n, usadas, chavesLivres))
     const apr = await aprendizadoVinculos(admin, empresaId)
     const usadasPasse = new Set<string>()
     for (const p of aindaPend) {
@@ -533,8 +579,9 @@ export async function carregar(admin: SupabaseClient, competencia: string, empre
   const notasMes = await notasDaCompetencia(admin, competencia, false, empresaId)
   const usadasNoMes = await notasUsadas(admin, competencia)
 
+  const chavesNoMes = chavesUsadasDe(notasMes, usadasNoMes)
   const semVinculo: NotaLivre[] = notasMes
-    .filter((n) => !usadasNoMes.has(n.id) && !n.excluida)
+    .filter((n) => !usadasNoMes.has(n.id) && !n.excluida && !copiaDeUsada(n, usadasNoMes, chavesNoMes))
     .map((n) => ({ ...n, empresaNome: empresaNomeDe(n) }))
 
   // Notas dos CNPJs pendentes (qualquer mês) — para a dica e a distribuição.
@@ -550,7 +597,7 @@ export async function carregar(admin: SupabaseClient, competencia: string, empre
     if (!(Number(n.valor) > 0) || n.excluida) continue
     const k = dig(n.documento); if (!k) continue
     ;(porDocMes.get(k) ?? porDocMes.set(k, []).get(k)!).push(n)
-    if (!usadasNoMes.has(n.id)) (porDocMesLivre.get(k) ?? porDocMesLivre.set(k, []).get(k)!).push(n)
+    if (!usadasNoMes.has(n.id) && !copiaDeUsada(n, usadasNoMes, chavesNoMes)) (porDocMesLivre.get(k) ?? porDocMesLivre.set(k, []).get(k)!).push(n)
   }
 
   let pendentesComNotaNoMes = 0, pendentesComNotaDisponivel = 0
@@ -635,6 +682,9 @@ export async function consultar(admin: SupabaseClient, f: Filtros, ord: Ordenaca
   const pendDocs = Array.from(new Set(coms.filter((c) => !c.nota_id && c.documento).map((c) => dig(c.documento))))
   const notasPend = await notasDosDocumentos(admin, pendDocs, f.empresaId)
   const usadasGlobal = await notasUsadas(admin)
+  // Cópias (mesmo CNPJ + número + valor) de notas já vinculadas não são livres.
+  const chavesUsadas = chavesUsadasDe([...notasMesTodas, ...notasPend, ...notaById.values()], usadasGlobal)
+  const usadaOuCopia = (n: NotaRow) => usadasGlobal.has(n.id) || copiaDeUsada(n, usadasGlobal, chavesUsadas)
 
   const porDocPend = new Map<string, NotaRow[]>()
   for (const n of notasPend) { const k = dig(n.documento); if (!k) continue; (porDocPend.get(k) ?? porDocPend.set(k, []).get(k)!).push(n) }
@@ -683,7 +733,7 @@ export async function consultar(admin: SupabaseClient, f: Filtros, ord: Ordenaca
     } else {
       // pendente com CNPJ: melhor sugestão dentro da janela de ±1 mês, nota livre
       const cands = (porDocPend.get(dig(c.documento)) ?? []).filter((n) =>
-        Number(n.valor) > 0 && !n.conferida && !usadasGlobal.has(n.id) && mesesDiff(notaComp(n), c.mes_ref) <= 1)
+        Number(n.valor) > 0 && !n.conferida && !usadaOuCopia(n) && mesesDiff(notaComp(n), c.mes_ref) <= 1)
       let melhor: { nota: NotaRow; p: ReturnType<typeof pontuarVinculo> } | null = null
       for (const n of cands) {
         const p = pontuarVinculo({ empresa_id: c.empresa_id, mes_ref: c.mes_ref, valor_comissao: base.valor_comissao || 0, nome: c.nome }, n)
@@ -708,7 +758,7 @@ export async function consultar(admin: SupabaseClient, f: Filtros, ord: Ordenaca
   // profissionais pendentes. A competência da nota é apenas informativa.
   const notasRelevantes = Array.from(new Map([...notasMes, ...notasPend].map(n => [n.id, n])).values())
   for (const n of notasRelevantes) {
-    if (usadasGlobal.has(n.id)) continue
+    if (usadaOuCopia(n)) continue
     if (!(Number(n.valor) > 0)) continue
     const e = Array.isArray(n.empresas) ? n.empresas[0] : n.empresas
     linhas.push({
@@ -801,8 +851,9 @@ export async function notasDoCnpj(admin: SupabaseClient, documento: string | nul
   if (!doc) return []
   const usadas = await notasUsadas(admin) // global: p/ manual, não mostrar já usadas
   const notas = await notasDosDocumentos(admin, [doc])
+  const chaves = chavesUsadasDe(notas, usadas)
   return notas
-    .filter((n) => !usadas.has(n.id) && !n.conferida)
+    .filter((n) => !usadas.has(n.id) && !n.conferida && !copiaDeUsada(n, usadas, chaves))
     .map((n) => ({ ...n, empresaNome: empresaNomeDe(n) }))
     .sort((a, b) => (notaComp(b) || '').localeCompare(notaComp(a) || ''))
 }
@@ -1113,9 +1164,10 @@ export async function candidatasDaComissao(admin: SupabaseClient, comissaoId: st
   const empIds = Array.from(new Set([...mapa.values()].map(n => n.empresa_id)))
   const empNome = new Map<string, string>()
   if (empIds.length) { const { data } = await admin.from('empresas').select('id, apelido, razao_social').in('id', empIds); for (const e of (data ?? []) as { id: string; apelido: string | null; razao_social: string | null }[]) empNome.set(e.id, e.apelido || e.razao_social || '') }
+  const chavesCand = await chavesUsadasDosDocumentos(admin, [...mapa.values()].map(n => n.documento || ''), usadas)
   const out: NotaCandidata[] = []
   for (const n of mapa.values()) {
-    if (usadas.has(n.id) || !(Number(n.valor) > 0)) continue
+    if (usadas.has(n.id) || !(Number(n.valor) > 0) || copiaDeUsada(n, usadas, chavesCand)) continue
     const mesmoDoc = !!docC && dig(n.documento) === docC
     const porNome = !!nomeC && (normNome(n.emitente_nome) === nomeC || primeiroUltimoBatem(tokC, tokensNome(n.emitente_nome)))
     const porAprendizado = cnpjsHist.has(dig(n.documento))

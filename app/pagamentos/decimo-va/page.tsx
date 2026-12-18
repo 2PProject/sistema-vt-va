@@ -4,7 +4,7 @@ import LayoutAdmin from '../../../components/LayoutAdmin'
 import { supabase, type Empresa } from '../../../lib/supabase'
 import { formatarMoeda } from '../../../utils/calculoVT'
 import { type LinhaImportSalario } from '../../../lib/pagamentos'
-import { importarPlanilha13, baixarModelo13, processar13, listar13, limpar13, gerarRecibos13, baixarPlanilha13, baixarCSV13, salvarValor2a, parcela2_13, total13, type Registro13 } from '../../../lib/decimoVA'
+import { importarPlanilha13, baixarModelo13, processar13, listar13, limpar13, gerarRecibos13, baixarPlanilha13, baixarCSV13, salvarValor2a, parcela1_13, parcela2_13, total13, recebeParcela1, recebeParcela2, type Registro13, type Parcela13 } from '../../../lib/decimoVA'
 
 const cent = (v: number) => Math.round((Number(v) || 0) * 100) / 100
 const parseBR = (s: string) => { const t = String(s).replace(/\s/g, '').replace(/\./g, '').replace(',', '.'); return t === '' ? null : Math.max(0, Number(t) || 0) }
@@ -20,6 +20,8 @@ export default function Decimo13VAPage() {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ t: string; ok: boolean } | null>(null)
   const [csvEmpresaId, setCsvEmpresaId] = useState('')
+  // Parcela que a planilha importada alimenta (Nov = 1ª, Dez = 2ª).
+  const [parcelaImp, setParcelaImp] = useState<Parcela13>(() => (new Date().getMonth() === 11 ? 2 : 1))
 
   useEffect(() => { supabase.from('empresas').select('*').order('razao_social').then(({ data }) => setEmpresas(data || [])) }, [])
   const carregar = useCallback(async () => { setRegistros(await listar13(ano, empresaId || undefined)) }, [ano, empresaId])
@@ -38,9 +40,10 @@ export default function Decimo13VAPage() {
     if (!preview.length) return
     setBusy(true)
     try {
-      const { gravados, erro } = await processar13(preview, ano, 'parcela')
-      if (erro) { notify(erro.includes('pagamento_13_va') ? 'Rode a migração supabase_pagamento_13_va.sql no Supabase.' : erro, false); return }
-      notify(`${gravados} funcionário(s) importado(s) no 13º VA de ${ano}.`)
+      const { gravados, retirados, erro } = await processar13(preview, ano, parcelaImp)
+      if (erro) { notify(erro.includes('pagamento_13_va') && !erro.includes('valor2a') ? 'Rode a migração supabase_pagamento_13_va.sql no Supabase.' : erro, false); return }
+      const nomeParc = parcelaImp === 1 ? '1ª parcela (Novembro)' : '2ª parcela (Dezembro)'
+      notify(`${gravados} funcionário(s) importado(s) na ${nomeParc} do 13º VA de ${ano}.${retirados ? ` ${retirados} que não estavam na planilha ficaram sem esta parcela.` : ''}`)
       setPreview([]); setErros([]); await carregar()
     } finally { setBusy(false) }
   }
@@ -50,7 +53,9 @@ export default function Decimo13VAPage() {
     try { const r = await limpar13(ano, empresaId || undefined); if (r.erro) { notify(r.erro, false); return } notify('13º VA removido.'); await carregar() } finally { setBusy(false) }
   }
 
-  const totalParcela = useMemo(() => registros.reduce((s, r) => s + r.valor_parcela, 0), [registros])
+  const totalParcela = useMemo(() => registros.reduce((s, r) => s + parcela1_13(r), 0), [registros])
+  const qtdParcela1 = useMemo(() => registros.filter(recebeParcela1).length, [registros])
+  const qtdParcela2 = useMemo(() => registros.filter(recebeParcela2).length, [registros])
   const totalParcela2 = useMemo(() => registros.reduce((s, r) => s + parcela2_13(r), 0), [registros])
   const totalGeral = useMemo(() => registros.reduce((s, r) => s + total13(r), 0), [registros])
   const totalPreview = useMemo(() => preview.reduce((s, l) => s + l.valorLiquido, 0), [preview])
@@ -72,7 +77,7 @@ export default function Decimo13VAPage() {
     notify(`CSV ${parcela}ª parcela (${parcela === 1 ? 'Novembro' : 'Dezembro'}) · ${oque} · ${linhas} pagamento(s)${alertaPix}.`, semPix === 0)
   }
   async function salvarDez(reg: Registro13, texto: string) {
-    const v = parseBR(texto)                       // vazio → null (Dez = Nov)
+    const v = parseBR(texto)                       // vazio → null (não recebe em Dezembro)
     const atual = reg.valor2a == null ? null : cent(reg.valor2a)
     if ((v == null ? null : cent(v)) === atual) return
     const r = await salvarValor2a(reg.id, v)
@@ -92,7 +97,8 @@ export default function Decimo13VAPage() {
 
         <section className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
           13º Salário — <b>Vale Alimentação</b> em <b>2 parcelas (Novembro e Dezembro)</b>, <b>sem vale transporte</b>.
-          Importe o VA (colunas <b>Apelido · Nome · Valor</b>): a 1ª parcela (Nov) recebe esse valor líquido. Na tabela abaixo, a <b>2ª parcela (Dez)</b> é editável — lance o <b>valor líquido de dezembro</b> (deixe vazio para repetir Novembro).
+          Importe <b>uma planilha por parcela</b> (colunas <b>Apelido · Nome · Valor</b>): cada parcela considera <b>somente quem está na planilha dela</b>.
+          Quem só está em Novembro (ex.: desligado) não recebe em Dezembro; quem só está em Dezembro (ex.: admitido no fim do ano) recebe só a 2ª parcela.
           O <b>CSV do banco</b> sai <b>um arquivo por empresa</b> (pela chave Pix do cadastro).
         </section>
 
@@ -101,10 +107,11 @@ export default function Decimo13VAPage() {
           <div className="flex flex-wrap items-end gap-3">
             <div><label className="label-field">Ano</label><input type="number" min={2024} max={2100} className="input-field w-28" value={ano} onChange={e => setAno(Number(e.target.value) || anoAtual)} /></div>
             <div className="min-w-[200px] flex-1"><label className="label-field">Empresa</label><select className="input-field" value={empresaId} onChange={e => setEmpresaId(e.target.value)}><option value="">Todas as empresas</option>{empresas.map(e => <option key={e.id} value={e.id}>{e.apelido || e.razao_social}</option>)}</select></div>
+            <div><label className="label-field">Parcela da planilha</label><select className="input-field" value={parcelaImp} onChange={e => { setParcelaImp(Number(e.target.value) as Parcela13); setPreview([]); setErros([]) }}><option value={1}>1ª parcela · Novembro</option><option value={2}>2ª parcela · Dezembro</option></select></div>
             <button className="btn-secondary text-sm" disabled={busy} onClick={() => baixarModelo13(empresaId || undefined)}>Baixar modelo</button>
             <label className={`cursor-pointer rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 ${busy ? 'opacity-50' : ''}`}>{busy ? 'Lendo…' : 'Importar planilha'}<input type="file" accept=".xlsx,.xls" className="hidden" disabled={busy} onChange={handleArquivo} /></label>
           </div>
-          <p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-500">O valor da planilha é o <b>VA de cada parcela</b>: Novembro e Dezembro recebem esse mesmo valor.</p>
+          <p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-500">O valor da planilha é o <b>VA líquido da {parcelaImp === 1 ? '1ª parcela (Novembro)' : '2ª parcela (Dezembro)'}</b>. Nas empresas da planilha, quem já estava gravado e <b>não</b> veio nela fica <b>sem esta parcela</b> — a outra parcela não é alterada.</p>
         </section>
 
         {/* Alertas da importação */}
@@ -113,17 +120,17 @@ export default function Decimo13VAPage() {
         {/* Prévia antes de confirmar */}
         {preview.length > 0 && <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-3">
-            <div className="text-sm font-semibold text-slate-800">Prévia · {preview.length} funcionário(s) · total por parcela {formatarMoeda(totalPreview)}</div>
-            <div className="flex gap-2"><button className="btn-secondary text-sm" onClick={() => { setPreview([]); setErros([]) }}>Cancelar</button><button className="btn-primary text-sm" disabled={busy} onClick={confirmar}>Confirmar 13º de {ano}</button></div>
+            <div className="text-sm font-semibold text-slate-800">Prévia · {parcelaImp === 1 ? '1ª parcela (Novembro)' : '2ª parcela (Dezembro)'} · {preview.length} funcionário(s) · total {formatarMoeda(totalPreview)}</div>
+            <div className="flex gap-2"><button className="btn-secondary text-sm" onClick={() => { setPreview([]); setErros([]) }}>Cancelar</button><button className="btn-primary text-sm" disabled={busy} onClick={confirmar}>Confirmar {parcelaImp}ª parcela de {ano}</button></div>
           </div>
-          <div className="max-h-72 overflow-auto"><table className="w-full text-sm"><thead className="sticky top-0 bg-slate-50 text-left text-[11px] uppercase text-slate-500"><tr><th className="px-3 py-2">Funcionário</th><th className="px-3 py-2">Empresa</th><th className="px-3 py-2 text-right">VA nov</th><th className="px-3 py-2 text-right">VA dez</th><th className="px-3 py-2 text-right">Total</th></tr></thead><tbody className="divide-y divide-slate-100">{preview.map((l, i) => { const p = l.valorLiquido; return <tr key={i} className="hover:bg-slate-50"><td className="px-3 py-1.5 font-medium">{l.funcionarioNome}</td><td className="px-3 py-1.5 text-slate-500">{l.empresaNome}</td><td className="px-3 py-1.5 text-right tabular-nums">{formatarMoeda(p)}</td><td className="px-3 py-1.5 text-right tabular-nums">{formatarMoeda(p)}</td><td className="px-3 py-1.5 text-right font-semibold tabular-nums">{formatarMoeda(p * 2)}</td></tr> })}</tbody></table></div>
+          <div className="max-h-72 overflow-auto"><table className="w-full text-sm"><thead className="sticky top-0 bg-slate-50 text-left text-[11px] uppercase text-slate-500"><tr><th className="px-3 py-2">Funcionário</th><th className="px-3 py-2">Empresa</th><th className="px-3 py-2 text-right">VA {parcelaImp === 1 ? 'Novembro' : 'Dezembro'}</th></tr></thead><tbody className="divide-y divide-slate-100">{preview.map((l, i) => <tr key={i} className="hover:bg-slate-50"><td className="px-3 py-1.5 font-medium">{l.funcionarioNome}</td><td className="px-3 py-1.5 text-slate-500">{l.empresaNome}</td><td className="px-3 py-1.5 text-right font-semibold tabular-nums">{formatarMoeda(l.valorLiquido)}</td></tr>)}</tbody></table></div>
         </section>}
 
         {/* Placar */}
         <section className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Kpi label={`Funcionários (${ano})`} valor={registros.length} />
-          <Kpi label="1ª parcela · Nov" valor={formatarMoeda(totalParcela)} />
-          <Kpi label="2ª parcela · Dez" valor={formatarMoeda(totalParcela2)} />
+          <Kpi label={`1ª parcela · Nov (${qtdParcela1})`} valor={formatarMoeda(totalParcela)} />
+          <Kpi label={`2ª parcela · Dez (${qtdParcela2})`} valor={formatarMoeda(totalParcela2)} />
           <Kpi label="Total 13º VA" valor={formatarMoeda(totalGeral)} tom="emerald" />
         </section>
 
@@ -150,8 +157,8 @@ export default function Decimo13VAPage() {
             <h2 className="font-semibold text-slate-800">13º VA gravado · {ano}</h2>
             {registros.length > 0 && <button className="text-xs font-medium text-red-600 hover:underline" disabled={busy} onClick={limpar}>Remover 13º de {ano}{empresaId ? ' (esta empresa)' : ''}</button>}
           </div>
-          {registros.length === 0 ? <div className="px-4 py-12 text-center text-sm text-slate-400">Nenhum 13º VA gravado para {ano}. Importe uma planilha acima.</div>
-            : <div className="max-h-[520px] overflow-auto"><table className="w-full text-sm"><thead className="sticky top-0 bg-slate-50 text-left text-[11px] uppercase text-slate-500"><tr><th className="px-3 py-2">Funcionário</th><th className="px-3 py-2">Função</th><th className="px-3 py-2">Empresa</th><th className="px-3 py-2 text-right">Nov</th><th className="px-3 py-2 text-right">Dez (líquido)</th><th className="px-3 py-2 text-right">Total</th></tr></thead><tbody className="divide-y divide-slate-100">{registros.map(r => { const difDez = r.valor2a != null && cent(r.valor2a) !== cent(r.valor_parcela); return <tr key={r.id} className="hover:bg-slate-50"><td className="px-3 py-1.5 font-medium text-slate-900">{r.funcionarioNome}{!r.pix && <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-700" title="Sem chave Pix no cadastro — não entra no CSV do banco">sem Pix</span>}</td><td className="px-3 py-1.5 text-slate-500">{r.funcao || '—'}</td><td className="px-3 py-1.5 text-slate-500">{r.apelido || r.empresaNome}</td><td className="px-3 py-1.5 text-right tabular-nums text-slate-700">{formatarMoeda(r.valor_parcela)}</td><td className="px-3 py-1.5 text-right"><input key={`${r.id}:${r.valor2a ?? ''}`} type="text" inputMode="decimal" defaultValue={r.valor2a != null ? r.valor2a.toFixed(2).replace('.', ',') : ''} onBlur={e => salvarDez(r, e.target.value)} placeholder={r.valor_parcela.toFixed(2).replace('.', ',')} disabled={busy} className={`w-28 rounded-md border px-2 py-1 text-right text-sm tabular-nums focus:outline-none ${difDez ? 'border-amber-300 bg-amber-50 font-semibold text-amber-700 focus:border-amber-400' : 'border-slate-200 focus:border-blue-400'}`} title="Valor líquido da 2ª parcela (Dezembro). Vazio = igual a Novembro." /></td><td className="px-3 py-1.5 text-right font-semibold tabular-nums">{formatarMoeda(total13(r))}</td></tr> })}</tbody></table></div>}
+          {registros.length === 0 ? <div className="px-4 py-12 text-center text-sm text-slate-400">Nenhum 13º VA gravado para {ano}. Importe a planilha de cada parcela acima.</div>
+            : <div className="max-h-[520px] overflow-auto"><table className="w-full text-sm"><thead className="sticky top-0 bg-slate-50 text-left text-[11px] uppercase text-slate-500"><tr><th className="px-3 py-2">Funcionário</th><th className="px-3 py-2">Função</th><th className="px-3 py-2">Empresa</th><th className="px-3 py-2 text-right">Nov</th><th className="px-3 py-2 text-right">Dez (líquido)</th><th className="px-3 py-2 text-right">Total</th></tr></thead><tbody className="divide-y divide-slate-100">{registros.map(r => { const n1 = recebeParcela1(r), n2 = recebeParcela2(r); return <tr key={r.id} className="hover:bg-slate-50"><td className="px-3 py-1.5 font-medium text-slate-900">{r.funcionarioNome}{!r.pix && <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-700" title="Sem chave Pix no cadastro — não entra no CSV do banco">sem Pix</span>}{n1 && !n2 && <span className="ml-1 rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-600" title="Não está na planilha de Dezembro — não recebe a 2ª parcela (ex.: desligado)">só Nov</span>}{!n1 && n2 && <span className="ml-1 rounded bg-blue-100 px-1 text-[10px] font-semibold text-blue-700" title="Não está na planilha de Novembro — recebe só a 2ª parcela (ex.: admitido no fim do ano)">só Dez</span>}</td><td className="px-3 py-1.5 text-slate-500">{r.funcao || '—'}</td><td className="px-3 py-1.5 text-slate-500">{r.apelido || r.empresaNome}</td><td className={`px-3 py-1.5 text-right tabular-nums ${n1 ? 'text-slate-700' : 'text-slate-300'}`}>{n1 ? formatarMoeda(parcela1_13(r)) : '—'}</td><td className="px-3 py-1.5 text-right"><input key={`${r.id}:${r.valor2a ?? ''}`} type="text" inputMode="decimal" defaultValue={r.valor2a != null ? r.valor2a.toFixed(2).replace('.', ',') : ''} onBlur={e => salvarDez(r, e.target.value)} placeholder="—" disabled={busy} className="w-28 rounded-md border border-slate-200 px-2 py-1 text-right text-sm tabular-nums focus:border-blue-400 focus:outline-none" title="Valor líquido da 2ª parcela (Dezembro), vindo da planilha de Dezembro. Vazio = não recebe em Dezembro." /></td><td className="px-3 py-1.5 text-right font-semibold tabular-nums">{formatarMoeda(total13(r))}</td></tr> })}</tbody></table></div>}
         </section>
       </div>
     </LayoutAdmin>
