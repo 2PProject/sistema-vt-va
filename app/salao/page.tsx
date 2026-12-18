@@ -8,6 +8,7 @@ import { supabase, Empresa } from '../../lib/supabase'
 import { formatarMoeda, MESES } from '../../utils/calculoVT'
 import { SALAO_COMPETENCIA_INICIAL, SALAO_ENABLED, STATUS_LABEL, STATUS_CLASSE, type StatusComissao } from '../../lib/salao/config'
 import { listarComissoes, resumoDoMes, confirmarNFManual, substituirNF } from '../../lib/salao/comissoes'
+import { candidatasDaComissao, vincularNota, type NotaCandidata } from '../../lib/salao/conferencia'
 import type { Comissao } from '../../lib/salao/tipos'
 
 function competenciaAtual() {
@@ -42,6 +43,8 @@ export default function SalaoPainelPage() {
   const [nfValor, setNfValor] = useState('')
   const [motivo, setMotivo] = useState('')
   const [salvando, setSalvando] = useState(false)
+  const [cands, setCands] = useState<NotaCandidata[]>([])
+  const [carregandoCands, setCarregandoCands] = useState(false)
 
   useEffect(() => {
     if (!SALAO_ENABLED) { router.replace('/dashboard'); return }
@@ -75,9 +78,19 @@ export default function SalaoPainelPage() {
   const resumo = useMemo(() => resumoDoMes(filtradas), [filtradas])
   const periodoLabel = mesInicio === mesFim ? fmtMes(mesInicio) : `${fmtMes(mesInicio)} a ${fmtMes(mesFim)}`
 
-  function abrirModal(c: Comissao, substituir: boolean) {
+  async function abrirModal(c: Comissao, substituir: boolean) {
     setModal({ c, substituir })
     setNfNumero(c.nf_numero ?? ''); setNfData(c.nf_data ?? ''); setNfValor(c.nf_valor ? String(c.nf_valor) : String(c.valor_comissao || '')); setMotivo('')
+    setCands([]); setCarregandoCands(true)
+    try { const r = await candidatasDaComissao(c.id); if (r.ok && r.candidatas) setCands(r.candidatas) } finally { setCarregandoCands(false) }
+  }
+  async function vincularCandidata(n: NotaCandidata) {
+    if (!modal || salvando) return
+    setSalvando(true)
+    const r = await vincularNota(modal.c.id, { id: n.id, numero: n.numero, valor: n.valor, data_emissao: n.data_emissao })
+    setSalvando(false)
+    if (!r.ok) { notify(r.erro ?? 'Erro ao vincular.', 'erro'); return }
+    setModal(null); notify('NF vinculada ao profissional.', 'ok'); carregar()
   }
 
   async function salvarNF() {
@@ -218,7 +231,26 @@ export default function SalaoPainelPage() {
           <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={e => { if (e.target === e.currentTarget) setModal(null) }}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6">
               <h2 className="text-lg font-bold text-gray-800 mb-1">{modal.substituir ? 'Substituir NF' : 'Confirmar NF manualmente'}</h2>
-              <p className="text-xs text-gray-500 mb-4">{modal.c.profissionalNome} · {fmtMes(modal.c.mes_ref)}</p>
+              <p className="text-xs text-gray-500 mb-4">{modal.c.profissionalNome} · {fmtMes(modal.c.mes_ref)} · comissão {formatarMoeda(modal.c.valor_comissao)}</p>
+              {!modal.substituir && (
+                <div className="mb-4">
+                  <p className="mb-2 text-xs font-semibold text-slate-600">Notas encontradas para este profissional (por CNPJ, nome ou histórico)</p>
+                  {carregandoCands ? <p className="text-xs text-slate-400">Procurando notas…</p>
+                    : cands.length === 0 ? <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">Nenhuma nota livre encontrada. A nota pode não ter sido baixada, estar classificada como &quot;outro serviço&quot;, já estar vinculada, ou o valor/nome diverge. Confira em Notas ou preencha manualmente abaixo.</p>
+                      : <div className="max-h-56 space-y-1.5 overflow-auto">{cands.map(n => (
+                          <div key={n.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 p-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5"><b className="truncate text-xs text-slate-800">{n.emitente_nome || '—'}</b>{n.exato && <span className="rounded bg-emerald-100 px-1.5 text-[10px] font-bold text-emerald-700">valor exato</span>}{!n.mesmaUnidade && <span className="rounded bg-amber-100 px-1.5 text-[10px] font-bold text-amber-700">outra unidade</span>}{n.mesmoDoc ? <span className="rounded bg-blue-100 px-1.5 text-[10px] font-bold text-blue-700">CNPJ igual</span> : n.porAprendizado ? <span className="rounded bg-violet-100 px-1.5 text-[10px] font-bold text-violet-700">CNPJ conhecido</span> : <span className="rounded bg-slate-100 px-1.5 text-[10px] font-bold text-slate-600">nome</span>}</div>
+                              <p className="text-[10px] text-slate-500">NF {n.numero || '—'} · {fmtMes(n.competencia)} · {n.empresaNome}{n.documento ? ' · ' + n.documento : ''}</p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <div className="text-right"><b className="block text-xs text-slate-800">{formatarMoeda(n.valor)}</b><span className={`text-[10px] ${n.exato ? 'text-emerald-600' : 'text-amber-600'}`}>dif {formatarMoeda(n.dif)}</span></div>
+                              <button onClick={() => vincularCandidata(n)} disabled={salvando} className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50">Vincular</button>
+                            </div>
+                          </div>))}</div>}
+                  <p className="mt-3 border-t border-slate-100 pt-2 text-[11px] text-slate-400">Ou confirme manualmente:</p>
+                </div>
+              )}
               <div className="space-y-3">
                 <div><label className="label-field">Número da NF</label><input className="input-field" value={nfNumero} onChange={e => setNfNumero(e.target.value)} /></div>
                 <div className="grid grid-cols-2 gap-3">

@@ -1080,3 +1080,49 @@ export async function aprendizadoVinculos(admin: SupabaseClient, empresaId?: str
   }
   return { porNome: Object.fromEntries(Object.entries(porNome).map(([k, v]) => [k, [...v]])), porCnpj }
 }
+
+// ── Candidatas para uma comissão (usado no modal "Confirmar NF" do painel) ──
+// Mostra as notas LIVRES que podem ser a NF daquele profissional — por CNPJ, por
+// NOME (idêntico ou primeiro+último) ou por CNPJ já confirmado antes. Em qualquer
+// unidade/competência, com valor e diferença, para o gestor ver e vincular em 1 clique.
+export type NotaCandidata = {
+  id: string; numero: string | null; valor: number; data_emissao: string | null; competencia: string
+  documento: string | null; emitente_nome: string | null; empresa_id: string; empresaNome: string
+  dif: number; exato: boolean; mesmaUnidade: boolean; mesmoDoc: boolean; porNome: boolean; porAprendizado: boolean
+}
+export async function candidatasDaComissao(admin: SupabaseClient, comissaoId: string): Promise<{ ok: boolean; erro?: string; alvo?: number; candidatas?: NotaCandidata[] }> {
+  const { data: c } = await admin.from('salon_comissoes').select('id, nome, documento, valor_comissao, empresa_id, mes_ref').eq('id', comissaoId).maybeSingle()
+  if (!c) return { ok: false, erro: 'Comissão não encontrada.' }
+  const alvo = Number(c.valor_comissao) || 0
+  const docC = dig(c.documento), nomeC = normNome(c.nome), tokC = tokensNome(c.nome)
+  const usadas = await notasUsadas(admin)
+  const apr = await aprendizadoVinculos(admin)
+  const cnpjsHist = new Set(apr.porNome[nomeC] || [])
+  const docsBusca = Array.from(new Set([docC, ...cnpjsHist].filter(Boolean)))
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mapa = new Map<string, any>()
+  for (const n of await notasLivresDaEmpresa(admin, [c.empresa_id])) mapa.set(n.id, n)
+  for (let i = 0; i < docsBusca.length; i += 50) {
+    const { data } = await admin.from('salon_notas')
+      .select('id, empresa_id, documento, emitente_nome, numero, valor, data_emissao, competencia, competencia_conf')
+      .in('documento', docsBusca.slice(i, i + 50)).eq('conferida', false).eq('excluida', false).eq('cancelada', false).eq('analise_manual', false)
+      .or('classificacao.is.null,classificacao.eq.profissional')
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const n of (data ?? []) as any[]) mapa.set(n.id, n)
+  }
+  const empIds = Array.from(new Set([...mapa.values()].map(n => n.empresa_id)))
+  const empNome = new Map<string, string>()
+  if (empIds.length) { const { data } = await admin.from('empresas').select('id, apelido, razao_social').in('id', empIds); for (const e of (data ?? []) as { id: string; apelido: string | null; razao_social: string | null }[]) empNome.set(e.id, e.apelido || e.razao_social || '') }
+  const out: NotaCandidata[] = []
+  for (const n of mapa.values()) {
+    if (usadas.has(n.id) || !(Number(n.valor) > 0)) continue
+    const mesmoDoc = !!docC && dig(n.documento) === docC
+    const porNome = !!nomeC && (normNome(n.emitente_nome) === nomeC || primeiroUltimoBatem(tokC, tokensNome(n.emitente_nome)))
+    const porAprendizado = cnpjsHist.has(dig(n.documento))
+    if (!mesmoDoc && !porNome && !porAprendizado) continue
+    const dif = Math.round((Number(n.valor) - alvo) * 100) / 100
+    out.push({ id: n.id, numero: n.numero, valor: Number(n.valor), data_emissao: n.data_emissao, competencia: notaComp(n), documento: n.documento, emitente_nome: n.emitente_nome, empresa_id: n.empresa_id, empresaNome: empNome.get(n.empresa_id) || '', dif, exato: Math.abs(dif) < 0.01, mesmaUnidade: n.empresa_id === c.empresa_id, mesmoDoc, porNome, porAprendizado })
+  }
+  out.sort((a, b) => (a.exato === b.exato ? 0 : a.exato ? -1 : 1) || Math.abs(a.dif) - Math.abs(b.dif))
+  return { ok: true, alvo, candidatas: out.slice(0, 50) }
+}

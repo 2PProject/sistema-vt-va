@@ -17,8 +17,10 @@ export async function carregarPrazos(): Promise<Map<string, number>> {
 }
 
 /** Calcula o status atual da comissão com base na NF e no prazo da empresa. */
-export function calcularStatus(c: { nf_numero: string | null; mes_ref: string }, prazoDia: number): StatusComissao {
-  if (c.nf_numero) return 'recebida'
+export function calcularStatus(c: { nf_numero: string | null; mes_ref: string; nota_id?: string | null; status?: string | null }, prazoDia: number): StatusComissao {
+  // Conferida = recebida, mesmo sem número de NF (o casamento automático pode ligar
+  // uma nota sem `numero`). Antes só olhava nf_numero → ficava "fora do prazo".
+  if (c.nf_numero || c.nota_id || c.status === 'conferida') return 'recebida'
   const [y, m] = c.mes_ref.split('-').map(Number)
   if (!y || !m) return 'pendente'
   const prazo = new Date(y, m, prazoDia)   // dia `prazoDia` do mês seguinte ao ref

@@ -95,6 +95,12 @@ export async function consultarConferencia(filtros: Filtros, ord: Ordenacao, pag
   return j as ConsultaResultado
 }
 
+export type NotaCandidata = { id: string; numero: string | null; valor: number; data_emissao: string | null; competencia: string; documento: string | null; emitente_nome: string | null; empresa_id: string; empresaNome: string; dif: number; exato: boolean; mesmaUnidade: boolean; mesmoDoc: boolean; porNome: boolean; porAprendizado: boolean }
+/** Notas candidatas para uma comissão (CNPJ / nome / CNPJ aprendido), qualquer unidade/competência. */
+export async function candidatasDaComissao(comissaoId: string): Promise<{ ok: boolean; erro?: string; alvo?: number; candidatas?: NotaCandidata[] }> {
+  return post({ acao: 'candidatas', comissaoId })
+}
+
 /** Memória dos vínculos já confirmados: nome → CNPJs; CNPJ → profissional. */
 export async function aprendizadoVinculos(empresaId?: string): Promise<{ porNome: Record<string, string[]>; porCnpj: Record<string, { nome: string; documento: string }> }> {
   const j = await post({ acao: 'aprendizado', empresaId })

@@ -101,6 +101,7 @@ export async function POST(req: Request) {
       case 'setAnaliseManual': { const r = await acoes.setAnaliseManual(admin, tipo, tipo === 'nota' ? notaId : comissaoId, !!ativo, motivo, usuario); return Response.json(r, { status: r.ok ? 200 : 400 }) }
       case 'setStatus': { const r = await acoes.setStatusCompetencia(admin, competencia, status, { empresaId: empresaId || undefined, usuario, justificativa }); return Response.json(r, { status: r.ok ? 200 : 400 }) }
       case 'aprendizado': return Response.json({ ok: true, ...(await core.aprendizadoVinculos(admin, empresaId || undefined)) })
+      case 'candidatas': { const r = await core.candidatasDaComissao(admin, comissaoId); return Response.json(r, { status: r.ok ? 200 : 400 }) }
       default: return Response.json({ ok: false, erro: `Ação desconhecida: ${acao}` }, { status: 400 })
     }
   } catch (e) {
